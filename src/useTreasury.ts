@@ -12,7 +12,7 @@ import * as db from "./db/database";
 import { readPreferences, savePreference } from "./db/preferences";
 import * as LocalAuthentication from "expo-local-authentication";
 import { downloadLedger, clearLocalExtras } from "./services/files";
-import { Config, Entry } from "./types";
+import { Config, Entry, SyncCategory } from "./types";
 import {
   subscribe,
   notifyCredit,
@@ -428,6 +428,8 @@ export function useTreasury() {
     checkout,
     payVault,
     fundVault,
+    reconcileBankA: (tracked: number, actual: number, category: SyncCategory) =>
+      dispatch((d) => db.reconcileBankA(d, tracked, actual, category)),
     receiveVault: (amount: number, note: string) =>
       dispatch((d) => db.topUpVault(d, amount, note)),
     confirm,

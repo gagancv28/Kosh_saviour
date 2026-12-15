@@ -30,6 +30,57 @@ async function setup(db: SQLiteDatabase, a = 0, b = 0) {
     store.saveConfig(db, { ...config, ...fixture }, a, b),
   );
 }
+test("Bank A sync posts only the difference, with no Vault movement or savings split", async () => {
+  let db = await ledger("bank-a-sync");
+  await setup(db, 500.03, 90.25);
+  const original = await store.read(db);
+  const sync = (
+    tracked: number,
+    actual: number,
+    category: "ESSENTIAL" | "IMPULSE" = "IMPULSE",
+  ) =>
+    db.withTransactionAsync(() =>
+      store.reconcileBankA(db, tracked, actual, category),
+    );
+  for (const invalid of [-1, NaN, Infinity, 0.001])
+    await assert.rejects(sync(500.03, invalid));
+  await sync(500.03, 500.03);
+  assert.deepEqual(await store.read(db), original);
+  await sync(500.03, 200.03, "ESSENTIAL");
+  const essential = await store.read(db);
+  assert.equal(essential.rows[0].category, "ESSENTIAL");
+  assert.equal(essential.rows[0].amount, 300);
+  assert.equal(essential.rows[0].merchant, "Balance Sync · First");
+  assert.equal(essential.rows[0].type, "DEBIT");
+  const older = {
+    ...essential.rows[0],
+    id: "previous",
+    timestamp: essential.rows[0].timestamp - 28 * 86400000,
+  };
+  const analysis = analyzeExpenditure([...essential.rows, older]);
+  assert.equal(analysis.dailyEssentialBurn, 20);
+  assert.deepEqual(analysis.recurringBills, []);
+  await assert.rejects(sync(500.03, 200.03), /Bank A changed/);
+  await sync(200.03, 0);
+  const zero = await store.read(db);
+  assert.equal(zero.balance.A, 0);
+  assert.equal(zero.rows[0].category, "IMPULSE");
+  assert.equal(zero.rows[0].amount, 200.03);
+  assert.equal(analyzeExpenditure(zero.rows).dailyEssentialBurn, 10);
+  await sync(0, 83.29);
+  await sync(83.29, 83.3);
+  await db.closeAsync();
+  db = await ledger("bank-a-sync");
+  const saved = await store.read(db);
+  assert.deepEqual(saved.balance, { A: 83.3, B: 90.25 });
+  assert.equal(saved.rows[0].type, "CREDIT");
+  assert.equal(saved.rows[0].amount, 0.01);
+  assert.equal(saved.rows[0].account, "A");
+  assert.equal(saved.rows.length, original.rows.length + 4);
+  assert.deepEqual(saved.queue, original.queue);
+  assert.deepEqual(saved.weights, original.weights);
+  await db.closeAsync();
+});
 test("manual funding requires confirmation, survives reload and never trains the model", async () => {
   let db = await ledger("self-transfer");
   await setup(db, 500, 10);

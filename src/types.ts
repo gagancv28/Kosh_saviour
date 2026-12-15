@@ -53,6 +53,9 @@ export type Item = {
   trained: number;
 };
 export const money = (n: number) => Math.round(n * 100) / 100;
+export type SyncCategory = "IMPULSE" | "ESSENTIAL";
+export const balanceDifference = (actual: number, tracked: number) =>
+  (Math.round(actual * 100) - Math.round(tracked * 100)) / 100;
 export const rupees = (n: number) =>
   "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 export const validAmount = (n: number) =>

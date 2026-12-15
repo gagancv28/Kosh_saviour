@@ -17,6 +17,7 @@ export function analyzeExpenditure(transactions: Tx[], now = Date.now()) {
     const key = t.merchant.trim().toLowerCase();
     if (
       !key ||
+      t.source === "balance_sync" ||
       t.category === "IMPULSE" ||
       (["bank alert", "expense"].includes(key) && !t.is_recurring)
     )

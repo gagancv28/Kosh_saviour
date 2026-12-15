@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react-native";
 import { VaultFunding, FundingReview } from "./VaultFunding";
+import { BalanceSync } from "./BalanceSync";
 import Slider from "@react-native-community/slider";
 import { Treasury } from "../useTreasury";
 import {
@@ -65,7 +66,14 @@ export function Row({ t, c }: { t: Tx; c: Config }) {
         <Icon color={credit ? green : ink} size={18} />
       </View>
       <View style={{ flex: 1 }}>
-        <T bold numberOfLines={t.category === "VAULT_TRANSFER" ? undefined : 1}>
+        <T
+          bold
+          numberOfLines={
+            t.category === "VAULT_TRANSFER" || t.source === "balance_sync"
+              ? undefined
+              : 1
+          }
+        >
           {t.merchant}
         </T>
         <Hint>
@@ -113,7 +121,7 @@ export function Row({ t, c }: { t: Tx; c: Config }) {
     </View>
   );
 }
-type EntryMode = Tx["type"] | "TOP_UP";
+type EntryMode = Tx["type"] | "ADJUST" | "TOP_UP";
 function Incoming({
   m,
   close,
@@ -123,8 +131,7 @@ function Incoming({
   close: () => void;
   type: Tx["type"];
 }) {
-  const credit = type === "CREDIT",
-    c = m.data.config;
+  const credit = type === "CREDIT";
   const [sms, setSms] = useState(""),
     [value, setAmount] = useState(""),
     [merchant, setMerchant] = useState(""),
@@ -169,6 +176,80 @@ function Incoming({
     }
   }
   return (
+    <>
+      <Hint>
+        Enter details or paste a {credit ? "credit" : "debit"} alert. Check the
+        amount before saving. Exclude transfers already recorded here.
+      </Hint>
+      <Field
+        label="Bank SMS or notification · Optional"
+        value={sms}
+        onChangeText={parse}
+        multiline
+        style={{ minHeight: 78, textAlignVertical: "top" }}
+      />
+      {invalidSms && (
+        <T color={amber}>
+          No clear {credit ? "credit" : "debit"} detected. Check the alert or
+          clear it to enter manually.
+        </T>
+      )}
+      <Field
+        label="Amount (₹)"
+        value={value}
+        keyboardType="decimal-pad"
+        onChangeText={setAmount}
+      />
+      {insufficient && (
+        <T color={amber}>
+          Insufficient spendable balance · {rupees(m.data.balance.A)} available
+        </T>
+      )}
+      <Field
+        label={credit ? "Source · Optional" : "Merchant · Optional"}
+        value={merchant}
+        onChangeText={setMerchant}
+      />
+      {!credit && (
+        <View style={{ gap: 8 }}>
+          <Label>Spend category</Label>
+          {(
+            [
+              ["ESSENTIAL", "Essential"],
+              ["RECURRING_BILL", "Recurring Bill"],
+              ["IMPULSE", "Impulse"],
+            ] as const
+          ).map(([id, label]) => (
+            <Button
+              key={id}
+              title={label}
+              active={category === id}
+              onPress={() => choose(id)}
+            />
+          ))}
+        </View>
+      )}
+      {!!m.error && <T color={amber}>{m.error}</T>}
+      <Button
+        title={credit ? "Add & calculate split" : "Save expense"}
+        disabled={!valid}
+        primary
+        busy={busy}
+        onPress={save}
+      />
+    </>
+  );
+}
+function BankAEntry({
+  m,
+  close,
+  type,
+}: {
+  m: Treasury;
+  close: () => void;
+  type: Tx["type"] | "ADJUST";
+}) {
+  return (
     <Modal onRequestClose={close} animationType="slide">
       <SafeAreaView style={{ flex: 1, backgroundColor: paper }}>
         <KeyboardAvoidingView
@@ -186,7 +267,7 @@ function Incoming({
             }}
           >
             <View style={s.between}>
-              <Label>{c.bankA_label}</Label>
+              <Label>{m.data.config.bankA_label}</Label>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Close"
@@ -197,70 +278,17 @@ function Incoming({
               </Pressable>
             </View>
             <T bold size={27}>
-              {credit ? "Add credit" : "Log spend"}
+              {type === "ADJUST"
+                ? "Sync Bank A Balance"
+                : type === "CREDIT"
+                  ? "Add credit"
+                  : "Log spend"}
             </T>
-            <Hint>
-              Enter details or paste a {credit ? "credit" : "debit"} alert.
-              Check the amount before saving. Exclude transfers already recorded
-              here.
-            </Hint>
-            <Field
-              label="Bank SMS or notification · Optional"
-              value={sms}
-              onChangeText={parse}
-              multiline
-              style={{ minHeight: 78, textAlignVertical: "top" }}
-            />
-            {invalidSms && (
-              <T color={amber}>
-                No clear {credit ? "credit" : "debit"} detected. Check the alert
-                or clear it to enter manually.
-              </T>
+            {type === "ADJUST" ? (
+              <BalanceSync m={m} close={close} />
+            ) : (
+              <Incoming m={m} close={close} type={type} />
             )}
-            <Field
-              label="Amount (₹)"
-              value={value}
-              keyboardType="decimal-pad"
-              onChangeText={setAmount}
-            />
-            {insufficient && (
-              <T color={amber}>
-                Insufficient spendable balance · {rupees(m.data.balance.A)}{" "}
-                available
-              </T>
-            )}
-            <Field
-              label={credit ? "Source · Optional" : "Merchant · Optional"}
-              value={merchant}
-              onChangeText={setMerchant}
-            />
-            {!credit && (
-              <View style={{ gap: 8 }}>
-                <Label>Spend category</Label>
-                {(
-                  [
-                    ["ESSENTIAL", "Essential"],
-                    ["RECURRING_BILL", "Recurring Bill"],
-                    ["IMPULSE", "Impulse"],
-                  ] as const
-                ).map(([id, label]) => (
-                  <Button
-                    key={id}
-                    title={label}
-                    active={category === id}
-                    onPress={() => choose(id)}
-                  />
-                ))}
-              </View>
-            )}
-            {!!m.error && <T color={amber}>{m.error}</T>}
-            <Button
-              title={credit ? "Add & calculate split" : "Save expense"}
-              disabled={!valid}
-              primary
-              busy={busy}
-              onPress={save}
-            />
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -432,7 +460,7 @@ export function Home({ m }: { m: Treasury }) {
               key={k}
               style={[
                 s.card,
-                { flex: 1, padding: 13, borderColor: i ? green : line, gap: 6 },
+                { flex: 1, padding: 13, borderColor: color, gap: 6 },
               ]}
             >
               <View style={[s.between, { marginBottom: 9 }]}>
@@ -454,29 +482,27 @@ export function Home({ m }: { m: Treasury }) {
               <T size={12} color={color} numberOfLines={1}>
                 {i ? c.bankB_label : c.bankA_label}
               </T>
-              {k === "B" && (
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={4}
-                  onPress={() => {
-                    m.setError("");
-                    show("TOP_UP");
-                  }}
-                  style={({ pressed }) => ({
-                    marginTop: 4,
-                    minHeight: 36,
-                    borderWidth: 1,
-                    borderColor: green,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    opacity: pressed ? 0.65 : 1,
-                  })}
-                >
-                  <T bold color={green} size={13}>
-                    + Top up
-                  </T>
-                </Pressable>
-              )}
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={4}
+                onPress={() => {
+                  m.setError("");
+                  show(i ? "TOP_UP" : "ADJUST");
+                }}
+                style={({ pressed }) => ({
+                  marginTop: 4,
+                  minHeight: 36,
+                  borderWidth: 1,
+                  borderColor: color,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: pressed ? 0.65 : 1,
+                })}
+              >
+                <T bold color={color} size={13}>
+                  {i ? "+ Top up" : "Adjust"}
+                </T>
+              </Pressable>
             </View>
           );
         })}
@@ -520,7 +546,7 @@ export function Home({ m }: { m: Treasury }) {
       {modal === "TOP_UP" ? (
         <VaultFunding m={m} close={() => show(null)} />
       ) : (
-        modal && <Incoming type={modal} m={m} close={() => show(null)} />
+        modal && <BankAEntry type={modal} m={m} close={() => show(null)} />
       )}
       <View>
         <View style={[s.between, { marginBottom: 12 }]}>

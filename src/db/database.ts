@@ -5,6 +5,8 @@ import {
   Tx,
   Weights,
   Entry,
+  SyncCategory,
+  balanceDifference,
   validAmount,
   vaultDepositLabel,
   nextRelease,
@@ -315,6 +317,34 @@ async function enqueue(
     payee,
     reason,
     score,
+  );
+}
+export async function reconcileBankA(
+  db: DB,
+  tracked: number,
+  actual: number,
+  category: SyncCategory,
+) {
+  if (actual !== 0 && !validAmount(actual))
+    throw Error("Enter a valid balance of zero or more.");
+  const { config, balance } = await read(db);
+  if (!config.onboarding_complete || tracked !== balance.A)
+    throw Error("Bank A changed. Review the latest balance before syncing.");
+  const diff = balanceDifference(actual, balance.A);
+  if (!diff) return;
+  if (diff < 0 && category !== "IMPULSE" && category !== "ESSENTIAL")
+    throw Error("Choose Impulse or Essential.");
+  // The post_balance trigger applies the difference once, without credit ingestion.
+  await record(
+    db,
+    uid(),
+    "A",
+    diff < 0 ? "DEBIT" : "CREDIT",
+    Math.abs(diff),
+    "Balance Sync · " + config.bankA_label,
+    diff < 0 ? category : "ESSENTIAL",
+    Date.now(),
+    "balance_sync",
   );
 }
 export async function beginFunding(
