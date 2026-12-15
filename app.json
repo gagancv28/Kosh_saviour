@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "Kosh",
+    "slug": "kosh",
+    "version": "1.0.0",
+    "scheme": "kosh",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "in.kosh.treasury",
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
+    },
+    "ios": { "bundleIdentifier": "in.kosh.treasury" },
+    "plugins": [
+      "expo-sqlite",
+      "expo-notifications",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Scan a merchant UPI QR code in Kosh.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Authenticate to unlock Kosh and approve vault payments."
+        }
+      ],
+      "./plugins/bankAlerts.js"
+    ],
+    "updates": { "enabled": false }
+  }
+}
