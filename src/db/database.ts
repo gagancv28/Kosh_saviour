@@ -1,0 +1,534 @@
+import type * as SQLite from "expo-sqlite";
+import {
+  Config,
+  Item,
+  Tx,
+  Weights,
+  Entry,
+  validAmount,
+  nextRelease,
+  validUpi,
+} from "../types";
+import {
+  predictSavingsSplit,
+  trainFromUserFeedback,
+} from "../ml/adaptiveSplitter";
+import { parseBankSms } from "../services/smsParser";
+import {
+  defaultKey,
+  validKey,
+  validPaymentId,
+  VaultPayment,
+} from "../services/razorpayService";
+import { categories } from "../services/merchantQr";
+type DB = SQLite.SQLiteDatabase;
+export const uid = () => Date.now() + "-" + Math.random().toString(36).slice(2);
+async function record(
+  db: DB,
+  id: string,
+  account: "A" | "B",
+  type: Tx["type"],
+  amount: number,
+  merchant: string,
+  category: Tx["category"],
+  timestamp: number,
+  source: string,
+) {
+  await db.runAsync(
+    "INSERT INTO transactions (id,type,amount,merchant,category,timestamp,is_recurring,account,source) VALUES (?,?,?,?,?,?,?,?,?)",
+    id,
+    type,
+    amount,
+    merchant,
+    category,
+    timestamp,
+    Number(category === "RECURRING_BILL"),
+    account,
+    source,
+  );
+}
+async function seed(db: DB) {
+  const now = new Date();
+  await record(
+    db,
+    "opening",
+    "B",
+    "CREDIT",
+    15600,
+    "Opening savings",
+    "VAULT_TRANSFER",
+    +now - 95 * 86400000,
+    "sample",
+  );
+  for (let month = 2; month >= 0; month--) {
+    for (let day = 1; day <= 31; day++) {
+      const date = new Date(now.getFullYear(), now.getMonth() - month, day, 0);
+      if (date > now || date.getDate() !== day) break;
+      const add = (
+        name: string,
+        n: number,
+        cat: Tx["category"] = "ESSENTIAL",
+        type: Tx["type"] = "DEBIT",
+      ) => record(db, uid(), "A", type, n, name, cat, +date, "sample");
+      if (day === 1)
+        await add("Monthly allowance", 12500, "ESSENTIAL", "CREDIT");
+      if (day === 3) await add("Housing", 5200, "RECURRING_BILL");
+      if (day === 22) await add("Internet", 589);
+      if (day % 7 === 0) await add("Transit", 300);
+      if (day % 4 === 0) await add("Market", 180 + day);
+      else await add("Lunch", 75 + (day % 3) * 10);
+      if (day % 5 === 0)
+        await add(day % 2 ? "Takeaway" : "Cafe", 205 + day, "IMPULSE");
+    }
+  }
+}
+export async function openStore(demo: boolean) {
+  const db = await (
+    await import("expo-sqlite")
+  ).openDatabaseAsync(demo ? "kosh-demo.db" : "kosh.db");
+  return initialize(db, demo);
+}
+export async function initialize(db: DB, demo: boolean) {
+  await db.execAsync(
+    "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;",
+  );
+  await db.withTransactionAsync(async () => {
+    await db.execAsync(`
+ CREATE TABLE IF NOT EXISTS user_config(id INTEGER PRIMARY KEY CHECK(id=1),bankA_label TEXT,bankB_upi_id TEXT,bankB_label TEXT,drip_mode TEXT CHECK(drip_mode IN ('DAILY','WEEKLY')),drip_amount REAL,onboarding_complete INTEGER,bankA_upi_id TEXT,next_drip INTEGER,alerts_package TEXT,account_suffix TEXT);
+ CREATE TABLE IF NOT EXISTS transactions(id TEXT PRIMARY KEY,type TEXT CHECK(type IN ('CREDIT','DEBIT')),amount REAL CHECK(amount>0),merchant TEXT,category TEXT CHECK(category IN ('ESSENTIAL','RECURRING_BILL','IMPULSE','VAULT_TRANSFER')),timestamp INTEGER,is_recurring INTEGER,account TEXT,source TEXT);
+ CREATE INDEX IF NOT EXISTS tx_time ON transactions(timestamp DESC);
+ CREATE TABLE IF NOT EXISTS ml_weights(id INTEGER PRIMARY KEY CHECK(id=1),base_save_ratio REAL DEFAULT 0.55,burn_sensitivity REAL DEFAULT 1.0,safety_buffer_multiplier REAL DEFAULT 1.15,samples_learned INTEGER DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS transfer_queue(id TEXT PRIMARY KEY,credit_amount REAL,recommended_lock REAL,final_lock REAL,status TEXT CHECK(status IN ('QUEUED_OFFLINE','AWAITING_UPI','COMPLETED','DISMISSED')),created_at INTEGER,kind TEXT,payee TEXT,launched INTEGER DEFAULT 0,reason TEXT,confidence REAL,trained INTEGER DEFAULT 0);
+ INSERT OR IGNORE INTO ml_weights(id) VALUES(1);`);
+    for (const [table, column] of [
+      ["user_config", "razorpay_key_id"],
+      ["transactions", "razorpay_payment_id"],
+      ["transactions", "spend_category"],
+    ]) {
+      const info = await db.getAllAsync<{ name: string }>(
+        "PRAGMA table_info(" + table + ")",
+      );
+      if (!info.some((x) => x.name === column))
+        await db.execAsync(
+          "ALTER TABLE " + table + " ADD COLUMN " + column + " TEXT",
+        );
+    }
+    await db.execAsync(
+      "CREATE UNIQUE INDEX IF NOT EXISTS unique_gateway_payment ON transactions(razorpay_payment_id)",
+    );
+    const columns = await db.getAllAsync<{ name: string }>(
+      "PRAGMA table_info(user_config)",
+    );
+    if (!columns.some((c) => c.name === "monthly_essentials"))
+      await db.execAsync(
+        "ALTER TABLE user_config ADD COLUMN monthly_essentials REAL NOT NULL DEFAULT 0",
+      );
+    // Rebuild once for existing ledgers. Keep amounts in integer paise thereafter.
+    await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS balances(account TEXT PRIMARY KEY, paise INTEGER NOT NULL);
+    INSERT OR IGNORE INTO balances SELECT 'A',COALESCE(SUM(ROUND(amount*100)*CASE type WHEN 'CREDIT' THEN 1 ELSE -1 END),0) FROM transactions WHERE account='A';
+    INSERT OR IGNORE INTO balances SELECT 'B',COALESCE(SUM(ROUND(amount*100)*CASE type WHEN 'CREDIT' THEN 1 ELSE -1 END),0) FROM transactions WHERE account='B';
+    CREATE TRIGGER IF NOT EXISTS post_balance AFTER INSERT ON transactions BEGIN
+    UPDATE balances SET paise=paise+ROUND(NEW.amount*100)*CASE NEW.type WHEN 'CREDIT' THEN 1 ELSE -1 END WHERE account=NEW.account;
+    END;
+    `);
+    const result = await db.runAsync(
+      "INSERT OR IGNORE INTO user_config (id,bankA_label,bankB_upi_id,bankB_label,drip_mode,drip_amount,onboarding_complete,bankA_upi_id,next_drip,alerts_package,account_suffix) VALUES (1,?,?,?,?,?,?,?,?,?,?)",
+      demo ? "Sample spending" : "",
+      demo ? "savings@example" : "",
+      demo ? "Sample savings" : "",
+      "DAILY",
+      demo ? 250 : 0,
+      +demo,
+      demo ? "daily@example" : "",
+      nextRelease("DAILY"),
+      "",
+      "",
+    );
+    if (result.changes && demo) await seed(db);
+  });
+  return db;
+}
+export async function read(db: DB) {
+  const config = (await db.getFirstAsync<Config>("SELECT * FROM user_config"))!;
+  config.razorpay_key_id ??= defaultKey;
+  const weights = (await db.getFirstAsync<Weights>(
+    "SELECT * FROM ml_weights",
+  ))!;
+  const rows = await db.getAllAsync<Tx>(
+    "SELECT * FROM transactions ORDER BY timestamp DESC,rowid DESC",
+  );
+  const queue = await db.getAllAsync<Item>(
+    "SELECT * FROM transfer_queue WHERE status IN ('QUEUED_OFFLINE','AWAITING_UPI') ORDER BY launched DESC,created_at",
+  );
+  const balance = (await db.getFirstAsync<{ A: number; B: number }>(
+    "SELECT a.paise/100.0 A,b.paise/100.0 B FROM balances a,balances b WHERE a.account='A' AND b.account='B'",
+  ))!;
+  return { config, weights, rows, queue, balance: { ...balance } };
+}
+export type Data = Awaited<ReturnType<typeof read>>;
+export async function saveTestKey(db: DB, id: string) {
+  if (id && !validKey(id))
+    throw Error("Use only a Razorpay test Key ID beginning with rzp_test_.");
+  await db.runAsync("UPDATE user_config SET razorpay_key_id=? WHERE id=1", id);
+}
+export async function debitVault(
+  db: DB,
+  p: VaultPayment,
+  receipt: { id: string; verified: boolean } | null,
+) {
+  const { balance, config, queue } = await read(db);
+  const index = categories.indexOf(p.category);
+  if (
+    index < 0 ||
+    !config.onboarding_complete ||
+    !validUpi(p.merchantUpiId) ||
+    !validAmount(p.amountInRupees) ||
+    p.amountInRupees > balance.B ||
+    queue.some((q) => q.launched)
+  )
+    throw Error("Check vault balance and unresolved payments.");
+  if (
+    receipt &&
+    (!receipt.verified || !validKey(p.keyId) || !validPaymentId(receipt.id))
+  )
+    throw Error("Invalid test reference.");
+  const id = receipt ? "razorpay:" + receipt.id : "sandbox:" + uid();
+  await db.runAsync(
+    "INSERT INTO transactions(id,type,amount,merchant,category,timestamp,is_recurring,account,source,razorpay_payment_id,spend_category) VALUES (?,'DEBIT',?,?,?,?,0,'B',?,?,?)",
+    id,
+    p.amountInRupees,
+    p.merchantName || p.merchantUpiId,
+    index < 3 ? "ESSENTIAL" : "IMPULSE",
+    Date.now(),
+    receipt
+      ? receipt.verified
+        ? "verified_test"
+        : "checkout_test"
+      : "sandbox",
+    receipt?.id ?? null,
+    p.category,
+  );
+}
+export async function saveConfig(db: DB, c: Config, a: number, b: number) {
+  if (
+    !(c.monthly_essentials === 0 || validAmount(c.monthly_essentials)) ||
+    !c.bankA_label.trim() ||
+    !c.bankB_label.trim() ||
+    !validUpi(c.bankA_upi_id) ||
+    !validUpi(c.bankB_upi_id) ||
+    c.bankA_upi_id.toLowerCase() === c.bankB_upi_id.toLowerCase() ||
+    !(c.drip_amount === 0 || validAmount(c.drip_amount)) ||
+    ![a, b].every((x) => x === 0 || validAmount(x))
+  )
+    throw Error("Check account labels, two distinct UPI IDs and amounts.");
+  if (
+    c.alerts_package &&
+    (!/^[\w.]+$/.test(c.alerts_package) || !/^\d{4}$/.test(c.account_suffix))
+  )
+    throw Error("Enter an Android package name and four account digits.");
+  const { config: old, queue } = await read(db);
+
+  if (
+    queue.length &&
+    (old.bankA_upi_id !== c.bankA_upi_id || old.bankB_upi_id !== c.bankB_upi_id)
+  )
+    throw Error("Resolve pending transfers before changing UPI IDs.");
+  await saveTestKey(db, c.razorpay_key_id.trim());
+  if (!old.onboarding_complete) {
+    if (a)
+      await record(
+        db,
+        "openA",
+        "A",
+        "CREDIT",
+        a,
+        "Opening balance",
+        "ESSENTIAL",
+        Date.now(),
+        "opening",
+      );
+    if (b)
+      await record(
+        db,
+        "openB",
+        "B",
+        "CREDIT",
+        b,
+        "Opening balance",
+        "VAULT_TRANSFER",
+        Date.now(),
+        "opening",
+      );
+  }
+  await db.runAsync(
+    "UPDATE user_config SET bankA_label=?,bankB_label=?,bankA_upi_id=?,bankB_upi_id=?,drip_mode=?,drip_amount=?,onboarding_complete=1,next_drip=?,alerts_package=?,account_suffix=?,monthly_essentials=?",
+    c.bankA_label,
+    c.bankB_label,
+    c.bankA_upi_id,
+    c.bankB_upi_id,
+    c.drip_mode,
+    c.drip_amount,
+    old.drip_mode === c.drip_mode && old.drip_amount === c.drip_amount
+      ? old.next_drip
+      : nextRelease(c.drip_mode),
+    c.alerts_package,
+    c.account_suffix,
+    c.monthly_essentials,
+  );
+}
+async function enqueue(
+  db: DB,
+  id: string,
+  kind: Item["kind"],
+  n: number,
+  payee: string,
+  online: boolean,
+  credit = n,
+  reason = "",
+  score = 0,
+) {
+  await db.runAsync(
+    "INSERT INTO transfer_queue VALUES(?,?,?,?,?,?,?,?,0,?,?,0)",
+    id,
+    credit,
+    n,
+    n,
+    online ? "AWAITING_UPI" : "QUEUED_OFFLINE",
+    Date.now(),
+    kind,
+    payee,
+    reason,
+    score,
+  );
+}
+export async function ingest(
+  db: DB,
+  text: string | Entry,
+  online: boolean,
+  id = uid(),
+  automatic = false,
+  at = Date.now(),
+) {
+  const t =
+    typeof text === "string"
+      ? parseBankSms(text)
+      : { ...text, account: undefined };
+  if (
+    !t ||
+    !validAmount(t.amount) ||
+    !t.merchant.trim() ||
+    t.category === "VAULT_TRANSFER"
+  ) {
+    if (automatic) return;
+    throw Error(
+      "No clear transaction found. Include amount and credited or debited.",
+    );
+  }
+  if (await db.getFirstAsync("SELECT id FROM transactions WHERE id=?", id))
+    return;
+  const { config, rows, weights, balance } = await read(db);
+  if (t.type === "DEBIT" && t.amount > balance.A)
+    throw Error("Insufficient spendable balance");
+  if (!config.onboarding_complete)
+    throw Error("Set up both accounts in Rules first.");
+  if (
+    automatic &&
+    (!config.account_suffix || !t.account?.endsWith(config.account_suffix))
+  )
+    return;
+  if (
+    automatic &&
+    t.type === "CREDIT" &&
+    (await db.getFirstAsync(
+      "SELECT id FROM transfer_queue WHERE kind='DRIP' AND final_lock=? AND (launched=1 OR id IN (SELECT substr(id,1,length(id)-2) FROM transactions WHERE source='payment' AND abs(timestamp-?)<300000))",
+      t.amount,
+      at,
+    ))
+  )
+    return;
+  await record(
+    db,
+    id,
+    "A",
+    t.type,
+    t.amount,
+    t.merchant,
+    t.category,
+    at,
+    automatic ? "alert" : "manual",
+  );
+  if (t.type === "CREDIT") {
+    const p = predictSavingsSplit(
+      t.amount,
+      rows,
+      weights,
+      Date.now(),
+      config.monthly_essentials,
+    );
+    await enqueue(
+      db,
+      id,
+      "LOCK",
+      p.lockInBankB,
+      config.bankB_upi_id,
+      online,
+      t.amount,
+      p.reasoningBullets.join("\n"),
+      p.confidenceScore,
+    );
+    return t.amount;
+  }
+}
+export async function sync(db: DB, online: boolean, now = Date.now()) {
+  const { config: c, queue } = await read(db);
+  if (c.onboarding_complete && c.drip_amount && now >= c.next_drip) {
+    if (!queue.some((q) => q.kind === "DRIP"))
+      await enqueue(db, uid(), "DRIP", c.drip_amount, c.bankA_upi_id, online);
+    await db.runAsync(
+      "UPDATE user_config SET next_drip=?",
+      nextRelease(c.drip_mode, now),
+    );
+  }
+  await db.runAsync(
+    "UPDATE transfer_queue SET status=? WHERE launched=0 AND status IN ('QUEUED_OFFLINE','AWAITING_UPI')",
+    online ? "AWAITING_UPI" : "QUEUED_OFFLINE",
+  );
+}
+export async function prepare(
+  db: DB,
+  id: string,
+  n: number,
+  merchant?: { payee: string; kind: "ESSENTIAL" | "IMPULSE" },
+  launch = true,
+) {
+  if (merchant) await enqueue(db, id, merchant.kind, n, merchant.payee, true);
+  const { balance, queue, weights } = await read(db);
+  const q = queue.find((x) => x.id === id);
+  if (
+    !q ||
+    queue.some((x) => x.launched) ||
+    !validAmount(n) ||
+    n > q.credit_amount ||
+    n > (q.kind === "LOCK" ? balance.A : balance.B) ||
+    !validUpi(q.payee)
+  )
+    throw Error("Check balance, amount and pending payments.");
+  const previous = q.trained ? q.final_lock : q.recommended_lock;
+  if (q.kind === "LOCK" && n !== previous) {
+    const w = trainFromUserFeedback(q.credit_amount, previous, n, weights);
+    await db.runAsync(
+      "UPDATE ml_weights SET base_save_ratio=?,safety_buffer_multiplier=?,samples_learned=?",
+      w.base_save_ratio,
+      w.safety_buffer_multiplier,
+      w.samples_learned,
+    );
+  }
+  if (q.kind === "LOCK" && !q.trained && n === previous)
+    await db.runAsync(
+      "UPDATE ml_weights SET samples_learned=samples_learned+1",
+    );
+  await db.runAsync(
+    "UPDATE transfer_queue SET final_lock=?,launched=?,trained=1 WHERE id=?",
+    n,
+    +launch,
+    id,
+  );
+}
+export async function resolveItem(
+  db: DB,
+  id: string,
+  paid: boolean,
+  retry = false,
+) {
+  const state = await read(db);
+  const q = state.queue.find((x) => x.id === id);
+  if (!q || (paid && !q.launched)) throw Error("Payment no longer active.");
+  const internal = q.kind === "LOCK" || q.kind === "DRIP";
+  if (!paid && !retry && q.kind === "LOCK" && !q.launched) {
+    const w = trainFromUserFeedback(
+      q.credit_amount,
+      q.trained ? q.final_lock : q.recommended_lock,
+      0,
+      (await read(db)).weights,
+    );
+    await db.runAsync(
+      "UPDATE ml_weights SET base_save_ratio=?,safety_buffer_multiplier=?,samples_learned=?",
+      w.base_save_ratio,
+      w.safety_buffer_multiplier,
+      w.samples_learned,
+    );
+  }
+  if (
+    paid &&
+    q.final_lock > (q.kind === "LOCK" ? state.balance.A : state.balance.B)
+  )
+    throw Error(
+      "Insufficient account balance. Check the payment before confirming.",
+    );
+  if (paid) {
+    const from = q.kind === "LOCK" ? "A" : "B",
+      to = from === "A" ? "B" : "A",
+      now = Date.now();
+    const name = internal
+      ? from === "A"
+        ? "Vault deposit"
+        : "Drip release"
+      : q.payee;
+    await record(
+      db,
+      id + "out",
+      from,
+      "DEBIT",
+      q.final_lock,
+      name,
+      internal ? "VAULT_TRANSFER" : (q.kind as Tx["category"]),
+      now,
+      "payment",
+    );
+    if (internal)
+      await record(
+        db,
+        id + "in",
+        to,
+        "CREDIT",
+        q.final_lock,
+        name,
+        "VAULT_TRANSFER",
+        now,
+        "payment",
+      );
+  }
+  await db.runAsync(
+    "UPDATE transfer_queue SET status=?,launched=0 WHERE id=?",
+    paid ? "COMPLETED" : retry && internal ? "AWAITING_UPI" : "DISMISSED",
+    id,
+  );
+}
+export async function wipe(db: DB) {
+  await db.withTransactionAsync(() =>
+    db.execAsync(
+      "DROP TABLE IF EXISTS transactions;DROP TABLE IF EXISTS balances;DROP TABLE IF EXISTS user_config;DROP TABLE IF EXISTS transfer_queue;DROP TABLE IF EXISTS ml_weights;",
+    ),
+  );
+}
+export async function exportLedger(db: DB) {
+  const { config, balance, rows, weights } = await read(db);
+  const transfers = await db.getAllAsync<Item>(
+    "SELECT * FROM transfer_queue ORDER BY created_at",
+  );
+  return JSON.stringify(
+    {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      currency: "INR",
+      accounts: { A: config.bankA_label, B: config.bankB_label },
+      balance,
+      transactions: rows,
+      transfers,
+      weights,
+    },
+    null,
+    2,
+  );
+}
