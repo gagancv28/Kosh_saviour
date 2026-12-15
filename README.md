@@ -18,7 +18,7 @@ Open [the standalone build](http://localhost:4175). Restart the server after reb
 
 ## First run
 
-1. Enter two bank names, two distinct UPI IDs you own, and today's balances. Blank amounts mean zero. Supply an optional monthly essentials baseline and a daily or weekly allowance.
+1. Enter two bank names and two distinct UPI IDs you own. Expand **Opening balances · Optional** to enter today's balances. Blank amounts mean zero. You can also enter a monthly essentials baseline. New accounts start with a daily allowance of ₹0, so reminders stay paused until you configure **Drip & Rules**.
 2. Use **Add Credit / Bank SMS** or **Log Spend / Debit SMS** on Home. Enter an amount directly or paste an alert. Review the parsed merchant, amount and category before saving. Exclude transfers already recorded by Kosh.
 3. Adjust the proposed lock. Offline confirmation stores the choice and a local reminder on supported devices. Reconnect to review pending transfers. A credit never causes an automatic bank debit.
 4. In **Drip & Rules**, save changes to account details and the allowance. Drips fall due at 8 AM local time daily or on Mondays. The app queues one release when it next runs or resumes. Missed intervals do not accumulate. The release button requires a due item, available funds and connectivity. Resolve a pending release before changing its schedule.

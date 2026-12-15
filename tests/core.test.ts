@@ -364,7 +364,7 @@ test("existing profile survives lock migration and lock spans both ledgers", asy
   await savePreference(prefs, "app_lock", false);
   assert.equal((await readPreferences(prefs)).locked, false);
 });
-test("setup validates separate VPAs and persists preference and opening balances once", async () => {
+test("setup starts paused until Rules enables a drip and never duplicates opening balances", async () => {
   const db = await store.initialize(sqlite(), false);
   const { config } = await store.read(db);
   const input = {
@@ -373,8 +373,6 @@ test("setup validates separate VPAs and persists preference and opening balances
     bankB_label: "Savings",
     bankA_upi_id: "spend@upi",
     bankB_upi_id: "vault@upi",
-    drip_mode: "WEEKLY" as const,
-    drip_amount: 320,
   };
   await assert.rejects(
     store.saveConfig(db, { ...input, bankB_upi_id: "SPEND@UPI" }, 0, 0),
@@ -382,10 +380,22 @@ test("setup validates separate VPAs and persists preference and opening balances
   assert.equal((await store.read(db)).config.onboarding_complete, 0);
   await db.withTransactionAsync(() => store.saveConfig(db, input, 2500, 9000));
   await store.initialize(db, false);
-  await store.saveConfig(db, input, 2500, 9000);
+  const initial = await store.read(db);
+  assert.equal(initial.config.drip_mode, "DAILY");
+  assert.equal(initial.config.drip_amount, 0);
+  await store.sync(db, true, initial.config.next_drip + 86400000);
+  assert.equal((await store.read(db)).queue.length, 0);
+  await store.saveConfig(
+    db,
+    { ...initial.config, drip_mode: "WEEKLY", drip_amount: 320 },
+    2500,
+    9000,
+  );
+  await store.initialize(db, false);
   const state = await store.read(db);
   assert.equal(state.config.onboarding_complete, 1);
   assert.equal(state.config.drip_mode, "WEEKLY");
+  assert.equal(state.config.drip_amount, 320);
   assert.equal(state.config.bankB_upi_id, "vault@upi");
   assert.deepEqual(state.balance, { A: 2500, B: 9000 });
 });

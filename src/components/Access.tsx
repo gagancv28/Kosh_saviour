@@ -8,7 +8,7 @@ import {
   Pressable,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { LockKeyhole } from "lucide-react-native";
+import { ChevronDown, ChevronUp, LockKeyhole } from "lucide-react-native";
 import * as LocalAuthentication from "expo-local-authentication";
 import { validUpi, amountOf, validAmount } from "../types";
 import type { Treasury } from "../useTreasury";
@@ -18,7 +18,6 @@ import {
   Label,
   Field,
   Hint,
-  Choices,
   green,
   ink,
   s,
@@ -158,11 +157,16 @@ export function Setup({ m }: { m: Treasury }) {
   const [c, set] = useState(m.data.config),
     [openingA, A] = useState(""),
     [openingB, B] = useState(""),
-    [allowance, setAmount] = useState(""),
+    [expanded, setExpanded] = useState(false),
     [baseline, setBaseline] = useState(""),
     [error, fail] = useState(""),
     [saving, wait] = useState(false);
   const busy = saving || m.busy;
+  const Arrow = expanded ? ChevronUp : ChevronDown;
+  const invalidAmount = (x: string) =>
+    !!x.trim() &&
+    !/^0(?:\.0{1,2})?$/.test(x.trim()) &&
+    !validAmount(amountOf(x));
   async function save() {
     if (busy) return;
     const first = c.bankA_upi_id.trim(),
@@ -175,17 +179,13 @@ export function Setup({ m }: { m: Treasury }) {
       first.toLowerCase() === second.toLowerCase()
     )
       return fail("Enter two different UPI IDs in the format name@bank.");
-    if (
-      [openingA, openingB, allowance, baseline].some(
-        (x) =>
-          x.trim() &&
-          !/^0(?:\.0{1,2})?$/.test(x.trim()) &&
-          !validAmount(amountOf(x)),
-      )
-    )
+    const invalidBalance = [openingA, openingB].some(invalidAmount);
+    if (invalidBalance || invalidAmount(baseline)) {
+      if (invalidBalance) setExpanded(true);
       return fail(
         "Use zero or a positive amount with up to two decimal places.",
       );
+    }
     wait(true);
     fail("");
     try {
@@ -196,7 +196,8 @@ export function Setup({ m }: { m: Treasury }) {
           bankB_label: c.bankB_label.trim(),
           bankA_upi_id: first,
           bankB_upi_id: second,
-          drip_amount: amountOf(allowance),
+          drip_mode: "DAILY",
+          drip_amount: 0,
           monthly_essentials: amountOf(baseline),
         },
         amountOf(openingA),
@@ -231,11 +232,11 @@ export function Setup({ m }: { m: Treasury }) {
               </View>
               <View style={[s.card, { borderColor: ink }]}>
                 <T bold size={24}>
-                  Your two accounts
+                  Set up your accounts
                 </T>
                 <Hint>
-                  Enter the balances you have today. Blank amounts start at
-                  zero. Kosh keeps this ledger on your device.
+                  Use two accounts you own. Kosh keeps this ledger on your
+                  device.
                 </Hint>
                 <Pressable
                   accessibilityRole="button"
@@ -268,35 +269,39 @@ export function Setup({ m }: { m: Treasury }) {
                         value={c[upi]}
                         onChangeText={(x) => set({ ...c, [upi]: x })}
                       />
-                      <Field
-                        label={
-                          k === "A"
-                            ? "Available balance (₹)"
-                            : "Vault balance (₹)"
-                        }
-                        keyboardType="decimal-pad"
-                        placeholder="0"
-                        value={k === "A" ? openingA : openingB}
-                        onChangeText={k === "A" ? A : B}
-                      />
                     </View>
                   );
                 })}
                 <View style={s.rule} />
-                <Label>Drip allowance</Label>
-                <Choices
-                  options={["Daily", "Weekly"]}
-                  value={c.drip_mode === "DAILY" ? "Daily" : "Weekly"}
-                  select={(x) =>
-                    set({ ...c, drip_mode: x === "Daily" ? "DAILY" : "WEEKLY" })
-                  }
-                />
-                <Field
-                  label="Allowance (₹) · 0 to pause"
-                  value={allowance}
-                  onChangeText={setAmount}
-                  keyboardType="decimal-pad"
-                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded }}
+                  onPress={() => setExpanded((open) => !open)}
+                  style={[s.between, { minHeight: 44 }]}
+                >
+                  <T bold size={13}>
+                    Opening balances · Optional
+                  </T>
+                  <Arrow size={17} color={ink} />
+                </Pressable>
+                {expanded && (
+                  <>
+                    <Field
+                      label="Available balance (₹)"
+                      keyboardType="decimal-pad"
+                      placeholder="0"
+                      value={openingA}
+                      onChangeText={A}
+                    />
+                    <Field
+                      label="Vault balance (₹)"
+                      keyboardType="decimal-pad"
+                      placeholder="0"
+                      value={openingB}
+                      onChangeText={B}
+                    />
+                  </>
+                )}
                 <Field
                   label="Baseline monthly essentials (₹) · Optional"
                   value={baseline}
