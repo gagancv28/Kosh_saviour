@@ -22,3 +22,5 @@ public/sql-asm.js
 *.p8
 *.pem
 *.p12
+dist-native/
+*.bundle
