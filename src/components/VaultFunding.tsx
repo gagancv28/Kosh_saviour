@@ -90,13 +90,14 @@ export function FundingReview({
     </View>
   );
 }
-function FromBank({ m }: { m: Treasury }) {
+function FromBank({ m, close }: Props) {
   const { config: c, balance } = m.data;
   const [value, setValue] = useState(""),
     [note, setNote] = useState(""),
     [log, setLog] = useState(true);
   const amount = amountOf(value),
     insufficient = amount > balance.A;
+  const [copy, setCopy] = useState("");
   const blocked = m.data.queue.some((q) => q.launched);
   return (
     <>
@@ -107,9 +108,38 @@ function FromBank({ m }: { m: Treasury }) {
         </T>
         <View style={s.rule} />
         <Label color={green}>To</Label>
-        <T bold color={green}>
+        <T selectable bold color={green}>
           {c.bankB_label} ({c.bankB_upi_id})
         </T>
+      </View>
+      <View style={{ gap: 6 }}>
+        <Pressable
+          accessibilityRole="button"
+          hitSlop={6}
+          style={{
+            alignSelf: "flex-start",
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderWidth: 1,
+            borderColor: ink,
+            backgroundColor: "white",
+          }}
+          onPress={async () => {
+            try {
+              if (await Clipboard.setStringAsync(c.bankB_upi_id)) {
+                setCopy("Copied");
+                return;
+              }
+            } catch {}
+            setCopy("Select the UPI ID above to copy it.");
+          }}
+        >
+          <T bold size={13}>
+            Copy Bank B UPI ID
+          </T>
+        </Pressable>
+        {!!copy && <Hint>{copy}</Hint>}
+        <Hint>Or paste {c.bankB_upi_id} directly inside GPay / PhonePe</Hint>
       </View>
       <Field
         label="Amount (₹)"
@@ -137,27 +167,34 @@ function FromBank({ m }: { m: Treasury }) {
         maxLength={120}
         onChangeText={setNote}
       />
-      <Pressable
-        accessibilityRole="checkbox"
-        accessibilityState={{ checked: log }}
-        onPress={() => setLog((v) => !v)}
-        style={[s.row, { minHeight: 44 }]}
-      >
-        <View
-          style={{
-            width: 22,
-            height: 22,
-            borderWidth: 1,
-            borderColor: green,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: log ? green : "white",
-          }}
+      {Platform.OS === "web" ? (
+        <Hint>
+          Razorpay Test Checkout updates your local ledger only. No money moves
+          between bank accounts.
+        </Hint>
+      ) : (
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: log }}
+          onPress={() => setLog((v) => !v)}
+          style={[s.row, { minHeight: 44 }]}
         >
-          {log && <Check size={16} color="white" />}
-        </View>
-        <T style={{ flex: 1 }}>Log in transaction ledger</T>
-      </Pressable>
+          <View
+            style={{
+              width: 22,
+              height: 22,
+              borderWidth: 1,
+              borderColor: green,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: log ? green : "white",
+            }}
+          >
+            {log && <Check size={16} color="white" />}
+          </View>
+          <T style={{ flex: 1 }}>Log in transaction ledger</T>
+        </Pressable>
+      )}
       {blocked && (
         <T color={amber}>Review the pending payment on Home first.</T>
       )}
@@ -168,7 +205,10 @@ function FromBank({ m }: { m: Treasury }) {
           "Transfer " + rupees(validAmount(amount) ? amount : 0) + " to Vault"
         }
         disabled={blocked || !validAmount(amount) || insufficient}
-        onPress={() => m.fundVault(amount, note, log)}
+        onPress={() => {
+          if (Platform.OS === "web") close();
+          void m.fundVault(amount, note, log);
+        }}
       />
     </>
   );
@@ -381,7 +421,7 @@ export function VaultFunding({ m, close }: Props) {
                 ) : receive ? (
                   <Receive m={m} close={close} />
                 ) : (
-                  <FromBank m={m} />
+                  <FromBank m={m} close={close} />
                 )}
               </>
             )}

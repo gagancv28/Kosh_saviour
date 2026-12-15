@@ -392,7 +392,11 @@ function Split({ m, q }: { m: Treasury; q: Item }) {
       )}
       <Hint>
         Pay from {lock ? c.bankA_label : c.bankB_label} to {q.payee}
-        {m.demo ? " · Sandbox only" : ""}
+        {Platform.OS === "web" && lock
+          ? " · Razorpay test only. No money moves."
+          : m.demo
+            ? " · Sandbox only"
+            : ""}
       </Hint>
       {n > (lock ? m.data.balance.A : m.data.balance.B) && (
         <T color={amber}>

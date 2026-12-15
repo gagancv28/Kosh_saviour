@@ -26,7 +26,7 @@ Open [the standalone build](http://localhost:4175). Restart the server after reb
 
 ### Fund the Vault
 
-Choose **Home → + Top up → From Bank A** to review a transfer to your own Vault UPI ID. Online personal accounts on mobile launch UPI. Verify success in your bank app before confirming in Kosh. A pending review survives a restart. Desktop, demo and offline transfers use a clearly marked simulation. Confirming that simulation moves the amount between your two local balances. Turning off ledger logging skips the history entry.
+Choose **Home → + Top up → From Bank A** to review a transfer. Web uses Razorpay Test Checkout for manual transfers and savings locks. Both always record successful test transfers in the local ledger. Copy the Vault UPI ID to use it separately in your payment app. On native devices, online personal accounts launch UPI. Verify success in your bank app before confirming in Kosh. Native demo and offline transfers use a local simulation.
 
 **Receive via QR** creates a request for Bank B. Leave the amount blank to let the sender choose it. Check Bank B for the incoming credit and confirm the amount once. A QR request alone cannot verify payment. Both funding modes leave model decisions unchanged.
 
@@ -49,16 +49,15 @@ Rebuild existing native development clients after installing the new Expo module
 
 Opening balances do not count as earnings. The save ratio is net change in vault funds divided by recorded primary income. It may be negative when spending previous savings. The model's target is displayed separately. The 30-day burn excludes transfers and identified recurring bills. The reserve uses the higher of estimated remaining costs and the prorated monthly baseline, with a learned safety margin. Feedback updates the weights locally. Confidence is a heuristic.
 
-Self-transfers are user-confirmed. Choose the correct funding account in your UPI app. Desktop users complete transfers separately. Confirm a posting only after verifying settlement in bank history. If interrupted, check the bank before retrying. The app cannot freeze funds, control account selection or verify a bank transfer independently.
+Native UPI transfers are user-confirmed. Choose the correct funding account and check bank history before confirming. Kosh cannot verify bank settlement.
 
 ## Vault checkout and deployment
 
-**Vault UPI uses Razorpay test mode only.** A successful test payment updates the selected local ledger. It does not settle funds to the scanned VPA. The local simulator only posts to sample accounts. Essential purchases use device authentication or a browser platform passkey. Non-essential payments wait 90 seconds. Changing details restarts the timer. QR classification is heuristic.
+**Razorpay Test Checkout only updates the local ledger.** No money is sent to a merchant or a personal UPI ID. The web confirmation replaces passkey authentication for Vault payments. Native essential purchases still require device authentication. Non-essential purchases wait 90 seconds.
 
-- Publish the `dist` directory built by `npm run build:web`. Vercel and Netlify configuration and test function handlers are included. Use HTTPS for cameras and passkeys. Static-only hosting requires a separate checkout API.
-- To enable test checkout set **server-only** `KOSH_TEST_SECRET` and `KOSH_TEST_KEY_ID` on the function host. Set the matching public test ID in `EXPO_PUBLIC_RAZORPAY_KEY_ID` before building. Without it, or while offline, Vault UPI offers a local sandbox confirmation. Never put secrets in client variables or commit credential files.
-- Web uses same-origin `/api/razorpay` by default. For native builds set `EXPO_PUBLIC_RAZORPAY_SERVER` to your HTTPS API base including that path. The development loopback default requires a local server and Android USB port reversal on a physical device. For a Windows-only local test server, build with `npm run build:test-preview` and run `.\preview\start-test.ps1 -CsvPath <private-two-column-test-credential-file>` from PowerShell. This serves port 4174 on loopback.
-- The gateway receives the amount in paise and the public test ID. Checkout also receives the account label and merchant name or UPI ID for its description. Verification uses the original order and Razorpay signature. Serverless handlers additionally authenticate the order amount and expiry across instances. A unique reference index prevents duplicate ledger debits. Failed or cancelled payments do not produce a receipt. Check the test dashboard after interruptions. Order reconciliation is manual.
-- Before exposing test endpoints publicly, restrict access and rate-limit at the hosting edge. Use separate production signing identities for store builds. This repository includes no live-money Razorpay processing.
+- Set the public test ID in `EXPO_PUBLIC_RAZORPAY_KEY_ID` before building. Never include a secret in a client build. Publish the `dist` directory from `npm run build:web` over HTTPS.
+- Vault purchases offer the local sandbox offline or without a test ID. The sandbox only posts to sample accounts. Web transfers between accounts require online checkout and a test ID.
+- The client accepts a non-empty payment ID from the test callback. A unique ledger index prevents duplicate posting. Cancellation leaves balances unchanged. The app does not call the legacy order or signature endpoints.
+- A client callback can be forged. Keep this flow restricted to test data. [Razorpay documents](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps) that payments without orders cannot be captured. Real payments require server-created orders, signature verification and settlement reconciliation.
 
 See [the audit report](AUDIT.md) for verification and outstanding device checks.

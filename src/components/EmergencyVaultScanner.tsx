@@ -23,7 +23,7 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
   const [scanner, showScanner] = useState(false),
     [name, setName] = useState(""),
     [detected, setDetected] = useState(-1);
-  const [prompt, setPrompt] = useState(false),
+  const [prompt, setPrompt] = useState<"release" | "sandbox" | null>(null),
     [message, notify] = useState("");
   const [receipt, showReceipt] = useState<{
     id: string;
@@ -57,7 +57,7 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
   }, [deadline]);
   function reset() {
     notify("");
-    setPrompt(false);
+    setPrompt(null);
     start(0);
     tick(90);
   }
@@ -70,7 +70,7 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
     n <= m.data.balance.B &&
     index >= 0 &&
     !!c.onboarding_complete;
-  async function submit(sandbox = false) {
+  async function submit(confirmed = false) {
     if (!valid || pending.current) return;
     if (m.data.queue.some((q) => q.launched)) {
       notify("Verify your pending transfer on Home first.");
@@ -85,30 +85,33 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
     notify("");
     setAuth(true);
     try {
-      if (!sandbox && !impulse) {
+      if (!confirmed && !impulse && Platform.OS !== "web") {
         const r = await m.authenticatePayment(rupees(n));
         if (!r.success) {
           notify(
-            Platform.OS === "web"
-              ? "Device verification unavailable or cancelled. Use a supported device or the mobile app."
-              : "Authentication required. Unlock with device credentials or biometrics.",
+            "Authentication required. Unlock with device credentials or biometrics.",
           );
           return;
         }
       }
       if (!mounted.current) return;
-      if (!sandbox && !canCheckout(m.online, n)) {
-        setPrompt(true);
+      const sandbox = !canCheckout(m.online, n);
+      if (!confirmed && (sandbox || Platform.OS === "web")) {
+        setPrompt(sandbox ? "sandbox" : "release");
         return;
       }
-      setPrompt(false);
+      if (confirmed && (prompt === "sandbox") !== sandbox) {
+        setPrompt(null);
+        notify("Connection changed. Review the payment again.");
+        return;
+      }
+      setPrompt(null);
       const result = await m.payVault(
         {
           amountInRupees: n,
           merchantName: name,
           merchantUpiId: payee,
           category: categories[index],
-          bankBLabel: c.bankB_label,
         },
         sandbox,
       );
@@ -120,7 +123,7 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
       reset();
     } catch {
       notify(
-        "Checkout could not be verified. Review the ledger before retrying.",
+        "Test checkout did not complete. Review your ledger before retrying.",
       );
     } finally {
       pending.current = false;
@@ -132,7 +135,7 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
       <View style={[s.card, { borderColor: green }]}>
         <Label color={green}>
           {receipt.id
-            ? "Razorpay · Verified test payment"
+            ? "Razorpay · Test payment successful"
             : "Local sandbox · Simulated"}
         </Label>
         <T bold size={30}>
@@ -324,14 +327,8 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
         </View>
       )}
       {!!message && <T color={amber}>{message}</T>}
-      {index >= 0 && !impulse && Platform.OS === "web" && (
-        <Hint>
-          Device authentication uses a local platform passkey. Your browser may
-          ask to create one for Kosh.
-        </Hint>
-      )}
       {prompt && (
-        <Modal animationType="slide" onRequestClose={() => setPrompt(false)}>
+        <Modal animationType="none" onRequestClose={() => setPrompt(null)}>
           <View
             style={{
               flex: 1,
@@ -351,9 +348,15 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
                 },
               ]}
             >
-              <Label color={green}>Local sandbox</Label>
+              <Label color={green}>
+                {prompt === "release"
+                  ? "Razorpay · Test mode"
+                  : "Local sandbox"}
+              </Label>
               <T size={24} bold>
-                Confirm sandbox payment
+                {prompt === "release"
+                  ? "Confirm Vault Release"
+                  : "Confirm sandbox payment"}
               </T>
               <T bold size={26} color={green}>
                 {rupees(n)}
@@ -361,21 +364,27 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
               <T>{name || payee}</T>
               {!!name && <Hint>{payee}</Hint>}
               <Hint>
-                {m.demo
-                  ? "This simulation updates your demo Vault."
-                  : "Your personal balances will stay unchanged."}{" "}
+                {prompt === "release"
+                  ? "Continue to Razorpay Test Checkout. A successful test updates your local Vault."
+                  : m.demo
+                    ? "This simulation updates your demo Vault."
+                    : "Your personal balances will stay unchanged."}{" "}
                 No real money moves.
               </Hint>
               <Button
                 primary
                 busy={auth}
-                title="Confirm sandbox payment"
+                title={
+                  prompt === "release"
+                    ? "Continue to Razorpay"
+                    : "Confirm sandbox payment"
+                }
                 onPress={() => submit(true)}
               />
               <Button
                 title="Cancel"
                 disabled={auth}
-                onPress={() => setPrompt(false)}
+                onPress={() => setPrompt(null)}
               />
             </View>
           </View>
@@ -393,7 +402,9 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
               ? canCheckout(m.online, n)
                 ? "Pay via Razorpay · Test"
                 : "Review sandbox payment"
-              : "Authenticate & pay"
+              : Platform.OS === "web"
+                ? "Review Vault release"
+                : "Authenticate & pay"
         }
         onPress={() => submit()}
       />

@@ -81,6 +81,52 @@ test("Bank A sync posts only the difference, with no Vault movement or savings s
   assert.deepEqual(saved.weights, original.weights);
   await db.closeAsync();
 });
+test("Razorpay manual and split transfers post once and survive a restart", async () => {
+  let db = await ledger("web-checkout");
+  await setup(db, 1000, 25);
+  const post = (ref: string, splitId?: string) =>
+    db.withTransactionAsync(() =>
+      store.completeTestTransfer(
+        db,
+        250.15,
+        fixture.bankB_upi_id,
+        ref,
+        "Rent",
+        splitId,
+      ),
+    );
+  await assert.rejects(post(""));
+  await post("pay_manual");
+  const manual = await store.read(db);
+  assert.deepEqual(manual.balance, { A: 749.85, B: 275.15 });
+  assert.equal(manual.weights.samples_learned, 0);
+  assert.equal(manual.rows[0].razorpay_payment_id, "pay_manual");
+  assert.equal(manual.rows[0].category, "VAULT_TRANSFER");
+  await db.withTransactionAsync(async () => {
+    await store.ingest(
+      db,
+      { amount: 500, type: "CREDIT", category: "ESSENTIAL", merchant: "Work" },
+      true,
+      "split",
+    );
+  });
+  const before = await store.read(db);
+  await assert.rejects(post("pay_manual", "split"));
+  assert.deepEqual(await store.read(db), before);
+  await post("pay_split", "split");
+  await assert.rejects(post("pay_again", "split"));
+  await db.closeAsync();
+  db = await ledger("web-checkout");
+  const saved = await store.read(db);
+  assert.deepEqual(saved.balance, { A: 999.7, B: 525.3 });
+  assert.equal(saved.queue.length, 0);
+  assert.equal(saved.weights.samples_learned, 1);
+  assert.equal(
+    saved.rows.find((t) => t.razorpay_payment_id === "pay_split")?.category,
+    "VAULT_TRANSFER",
+  );
+  await db.closeAsync();
+});
 test("manual funding requires confirmation, survives reload and never trains the model", async () => {
   let db = await ledger("self-transfer");
   await setup(db, 500, 10);

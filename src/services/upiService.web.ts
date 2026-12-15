@@ -1,4 +1,3 @@
-import { upiUrl } from "./paymentRules";
 import { rupees } from "../types";
 export async function triggerVaultTransfer(
   payee: string,
@@ -6,13 +5,8 @@ export async function triggerVaultTransfer(
   demo = false,
   _kind = "LOCK",
 ) {
-  if (!demo) {
-    // Desktop users can make the transfer in their bank app and verify it on Home.
-    if (/Android|iPhone|iPad/i.test(navigator.userAgent)) {
-      window.location.href = upiUrl(payee, amount, _kind);
-    }
-    return "opened";
-  }
+  // Web drips use manual review. Vault locks are handled by Razorpay.
+  if (!demo) return "opened";
   return window.confirm(
     "Confirm Sandbox UPI Transfer\n" +
       rupees(amount) +

@@ -186,6 +186,9 @@ test("personal setup is unseeded and account suffix gates alerts", async () => {
 import { parseMerchantQr, samples, classify } from "../src/services/merchantQr";
 import {
   checkoutOptions,
+  openRazorpayCheckout,
+  launchWeb,
+  checkoutScript,
   canCheckout,
   checkoutHtml,
   VaultPayment,
@@ -203,7 +206,6 @@ const payment: VaultPayment = {
   amountInRupees: 480.15,
   merchantName: "Apollo Pharmacy",
   merchantUpiId: "apollo.meds@icici",
-  bankBLabel: "SBI",
   category: "Medical / Pharmacy",
 };
 test("sample QRs fill decoded names, amounts and gates", () => {
@@ -240,7 +242,7 @@ test("test-only checkout, paise conversion and safe HTML", () => {
   assert.equal(checkoutOptions(payment).amount, 48015);
   assert.equal(
     checkoutOptions(payment).description,
-    "Vault Payout (SBI) → Apollo Pharmacy",
+    "Vault Payout to Apollo Pharmacy",
   );
   assert.equal(validKey(testId.replace("test", "live")), false);
   assert.equal(canCheckout(false, 480), false);
@@ -285,13 +287,11 @@ test("server verifies signatures against the original amount and order exactly o
   assert.equal((await gw("/verify", result)).ok, true);
   assert.equal((await gw("/verify", result)).ok, false);
 });
-test("only verified test payments debit Bank B once and retain the receipt", async () => {
+test("test payment IDs debit Bank B once and retain the receipt", async () => {
   const d = await store.initialize(sqlite(), true);
   const before = await store.read(d);
-  const receipt = { id: "pay_1234567890", verified: true };
-  await assert.rejects(
-    store.debitVault(d, payment, { ...receipt, verified: false }),
-  );
+  const receipt = { id: "pay_1234567890" };
+  await assert.rejects(store.debitVault(d, payment, { id: "  " }));
   await store.debitVault(d, payment, receipt);
   await assert.rejects(store.debitVault(d, payment, receipt));
   await store.initialize(d, true);
@@ -304,45 +304,72 @@ test("only verified test payments debit Bank B once and retain the receipt", asy
   assert.equal(after.rows[0].razorpay_payment_id, receipt.id);
 });
 
-test("checkout cancellation and a bad signature never produce a receipt", async () => {
-  const { openRazorpayCheckout } =
-    await import("../src/services/razorpayService");
+test("client checkout accepts an ID alone, rejects empty IDs and does not call a server", async () => {
   const original = globalThis.fetch;
-  const fakeSecret = "test-fixture";
-  const gateway = createGateway(testId, fakeSecret, async () => ({
-    ok: true,
-    json: async () => ({ id: "order_fixture", amount: 48015, currency: "INR" }),
-  }));
-  const order = await gateway("/order", {
-    keyId: testId,
-    amount: 48015,
-  });
-  globalThis.fetch = async (url, init) => {
-    const body = JSON.parse(String(init?.body));
-    return Response.json(
-      String(url).endsWith("/order") ? order : await gateway("/verify", body),
-    );
+  globalThis.fetch = async () => {
+    throw Error("Unexpected network call");
   };
   try {
     assert.equal(await openRazorpayCheckout(payment, async () => null), null);
-    const callback = {
-      razorpay_order_id: order.id,
-      razorpay_payment_id: "pay_fixture",
-      razorpay_signature: "0".repeat(64),
-    };
-    await assert.rejects(openRazorpayCheckout(payment, async () => callback));
-    callback.razorpay_signature = createHmac("sha256", fakeSecret)
-      .update(order.id + "|pay_fixture")
-      .digest("hex");
-    assert.deepEqual(
-      await openRazorpayCheckout(payment, async (options) => {
-        assert.equal(options.order_id, order.id);
-        return callback;
-      }),
-      { verified: true, id: "pay_fixture" },
+    await assert.rejects(
+      openRazorpayCheckout(payment, async () => ({ razorpay_payment_id: " " })),
     );
+    const receipt = await openRazorpayCheckout(payment, async (options) => {
+      assert.deepEqual(options.prefill, {
+        name: "Kosh User",
+        email: "user@kosh.app",
+        contact: "9999999999",
+      });
+      assert.ok(!("order_id" in options));
+      return { razorpay_payment_id: "abc" };
+    });
+    assert.deepEqual(receipt, { id: "abc" });
+    const transfer = checkoutOptions({
+      bankALabel: "Daily",
+      bankBLabel: "Vault",
+      bankBUpiId: "bank@upi",
+      amountInRupees: 123.45,
+    });
+    assert.equal(transfer.amount, 12345);
+    assert.equal(transfer.name, "Kosh Vault Transfer");
+    assert.equal(transfer.description, "Move from Daily to Vault (bank@upi)");
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("browser waits for checkout.js and reuses its constructor", async () => {
+  const windowStub: { Razorpay?: unknown } = {};
+  let count = 0;
+  const scripts: HTMLScriptElement[] = [];
+  Object.assign(globalThis, {
+    window: windowStub,
+    document: {
+      createElement: () => ({}),
+      head: { appendChild: (s: HTMLScriptElement) => scripts.push(s) },
+    },
+  });
+  try {
+    const result = openRazorpayCheckout(payment, launchWeb);
+    assert.equal(scripts[0].src, checkoutScript);
+    windowStub.Razorpay = class {
+      constructor(private options: { handler: (value: object) => void }) {
+        count++;
+      }
+      on() {}
+      open() {
+        this.options.handler({ razorpay_payment_id: "pay_demo" });
+      }
+    };
+    assert.equal(count, 0);
+    scripts[0].onload!(new Event("load"));
+    assert.deepEqual(await result, { id: "pay_demo" });
+    await openRazorpayCheckout(payment, launchWeb);
+    assert.equal(scripts.length, 1);
+    assert.equal(count, 2);
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "document");
   }
 });
 

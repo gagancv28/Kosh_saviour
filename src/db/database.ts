@@ -188,7 +188,7 @@ export type Data = Awaited<ReturnType<typeof read>>;
 export async function debitVault(
   db: DB,
   p: VaultPayment,
-  receipt: { id: string; verified: boolean } | null,
+  receipt: { id: string } | null,
 ) {
   const { balance, config, queue } = await read(db);
   const index = categories.indexOf(p.category);
@@ -201,7 +201,7 @@ export async function debitVault(
     queue.some((q) => q.launched)
   )
     throw Error("Check vault balance and unresolved payments.");
-  if (receipt && (!receipt.verified || !validPaymentId(receipt.id)))
+  if (receipt && !validPaymentId(receipt.id))
     throw Error("Invalid test reference.");
   const id = receipt ? "razorpay:" + receipt.id : "sandbox:" + uid();
   await db.runAsync(
@@ -211,11 +211,7 @@ export async function debitVault(
     p.merchantName || p.merchantUpiId,
     index < 3 ? "ESSENTIAL" : "IMPULSE",
     Date.now(),
-    receipt
-      ? receipt.verified
-        ? "verified_test"
-        : "checkout_test"
-      : "sandbox",
+    receipt ? "checkout_test" : "sandbox",
     receipt?.id ?? null,
     p.category,
   );
@@ -545,6 +541,36 @@ export async function prepare(
     +launch,
     id,
   );
+}
+// Called within one treasury transaction after checkout. A duplicate reference
+// rolls back the entire posting, including any split training and queue changes.
+export async function completeTestTransfer(
+  db: DB,
+  amount: number,
+  payee: string,
+  paymentId: string,
+  note: string,
+  splitId?: string,
+) {
+  const { config, queue } = await read(db);
+  if (!validPaymentId(paymentId) || config.bankB_upi_id !== payee)
+    throw Error("Check the Vault destination and test payment reference.");
+  const id = splitId ?? uid();
+  if (splitId) {
+    const split = queue.find((q) => q.id === splitId);
+    if (split?.kind !== "LOCK" || split.payee !== payee)
+      throw Error("Split no longer active.");
+    await prepare(db, id, amount);
+  } else {
+    await beginFunding(db, id, amount, payee, note, true, false);
+  }
+  await resolveItem(db, id, true);
+  const result = await db.runAsync(
+    "UPDATE transactions SET source='checkout_test',razorpay_payment_id=? WHERE id=? AND account='B' AND category='VAULT_TRANSFER'",
+    paymentId.trim(),
+    splitId ? id + "in" : id,
+  );
+  if (result.changes !== 1) throw Error("Missing Vault credit.");
 }
 export async function resolveItem(
   db: DB,

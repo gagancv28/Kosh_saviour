@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { NativeModules, AppState, Platform } from "react-native";
 import {
   launchWeb,
+  canCheckout,
   openRazorpayCheckout,
   VaultPayment,
   Host,
@@ -329,15 +330,70 @@ export function useTreasury() {
       setBusy(false);
     }
   }
+  async function webTransfer(amount: number, note: string, splitId?: string) {
+    if (!data || lock.current || switching.current || demo !== profile.current)
+      return;
+    const { config: c, balance, queue } = data;
+    if (!canCheckout(net.current, amount)) {
+      setError(
+        !net.current
+          ? "Connect to the internet to open test checkout."
+          : amount < 1
+            ? "Test checkout requires at least ₹1."
+            : "Razorpay test checkout is unavailable in this build.",
+      );
+      return;
+    }
+    if (amount > balance.A || queue.some((q) => q.launched)) {
+      setError("Check Bank A funds and pending transfers.");
+      return;
+    }
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const receipt = await openRazorpayCheckout(
+        {
+          amountInRupees: amount,
+          bankALabel: c.bankA_label,
+          bankBLabel: c.bankB_label,
+          bankBUpiId: c.bankB_upi_id,
+        },
+        launchWeb,
+      );
+      if (!receipt) {
+        setError("Checkout closed. No transfer recorded.");
+        return;
+      }
+      const saved = await dispatch((d) =>
+        db.completeTestTransfer(
+          d,
+          amount,
+          c.bankB_upi_id,
+          receipt.id,
+          note,
+          splitId,
+        ),
+      );
+      if (!saved)
+        setError(
+          "Could not record test payment " +
+            receipt.id +
+            ". Check the ledger before retrying.",
+        );
+    } catch {
+      setError("Test checkout did not complete. No transfer recorded.");
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
   async function fundVault(amount: number, note: string, log: boolean) {
+    if (Platform.OS === "web") return webTransfer(amount, note);
     if (!data || lock.current || switching.current || demo !== profile.current)
       return;
     const c = data.config;
-    const sandbox =
-      demo ||
-      !net.current ||
-      (Platform.OS === "web" &&
-        !/Android|iPhone|iPad/i.test(navigator.userAgent));
+    const sandbox = demo || !net.current;
     const id = db.uid();
     lock.current = true;
     setBusy(true);
@@ -351,8 +407,7 @@ export function useTreasury() {
         return;
       const url = vaultRequest(c.bankB_upi_id, c.bankB_label, amount);
       try {
-        if (Platform.OS === "web") window.location.href = url;
-        else await Linking.openURL(url);
+        await Linking.openURL(url);
       } catch {
         await dispatch(async (d) => {
           await db.resolveItem(d, id, false);
@@ -366,6 +421,11 @@ export function useTreasury() {
   }
   async function pay(id: string, n: number) {
     if (lock.current || switching.current || demo !== profile.current) return;
+    if (
+      Platform.OS === "web" &&
+      data?.queue.some((q) => q.id === id && q.kind === "LOCK")
+    )
+      return webTransfer(n, "", id);
     if (!net.current) {
       setError("Connect to the internet before paying.");
       return;
