@@ -1,5 +1,9 @@
 const { createHmac, timingSafeEqual } = require("node:crypto");
-function createGateway(key, secret, request = fetch) {
+function createGateway(key, secret, request = fetch, stateless = false) {
+  const sign = (id, amount, until) =>
+    createHmac("sha256", secret)
+      .update(JSON.stringify(["kosh-order", id, amount, until]))
+      .digest("hex");
   const orders = new Map();
   let nextOrder = 0;
   return async function gateway(path, data) {
@@ -37,6 +41,13 @@ function createGateway(key, secret, request = fetch) {
         order.currency !== "INR"
       )
         throw Error("Invalid order");
+      const until = Date.now() + 30 * 60000;
+      if (stateless)
+        return {
+          id: order.id,
+          amount,
+          proof: { until, mac: sign(order.id, amount, until) },
+        };
       orders.set(order.id, {
         id: order.id,
         amount,
@@ -51,13 +62,32 @@ function createGateway(key, secret, request = fetch) {
       razorpay_signature,
       amount,
     } = data;
-    const order = orders.get(razorpay_order_id);
+    let order = orders.get(razorpay_order_id);
+    if (stateless) {
+      const proof = data.proof;
+      if (
+        !Number.isSafeInteger(proof?.until) ||
+        !Number.isSafeInteger(amount) ||
+        typeof razorpay_order_id !== "string" ||
+        !/^order_[a-zA-Z0-9]+$/.test(razorpay_order_id) ||
+        typeof proof.mac !== "string" ||
+        !/^([a-f0-9]{64})$/.test(proof.mac) ||
+        !timingSafeEqual(
+          Buffer.from(proof.mac),
+          Buffer.from(sign(razorpay_order_id, amount, proof.until)),
+        )
+      )
+        return { ok: false };
+      order = { id: razorpay_order_id, amount, until: proof.until };
+    }
     if (
       !order ||
       order.until < Date.now() ||
       order.amount !== amount ||
+      typeof razorpay_payment_id !== "string" ||
       !/^pay_[A-Za-z0-9]{6,64}$/.test(razorpay_payment_id) ||
-      !/^\w{64}$/.test(razorpay_signature)
+      typeof razorpay_signature !== "string" ||
+      !/^[a-f0-9]{64}$/.test(razorpay_signature)
     )
       return { ok: false };
     const expected = createHmac("sha256", secret)

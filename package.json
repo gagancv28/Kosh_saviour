@@ -4,6 +4,7 @@
   "private": true,
   "main": "expo/AppEntry",
   "scripts": {
+    "serve:web":"node preview/server.cjs --dist",
     "build:test-preview": "expo export --platform web --output-dir test-dist --max-workers 3",
     "preview": "expo export --platform web --output-dir web-dist && node preview/server.cjs",
     "start": "expo start",

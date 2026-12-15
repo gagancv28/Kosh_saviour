@@ -87,7 +87,11 @@ export async function openRazorpayCheckout(p: VaultPayment, host: Host) {
     !result.razorpay_signature
   )
     throw Error("Invalid response.");
-  const verified = await post("/verify", { ...result, amount: options.amount });
+  const verified = await post("/verify", {
+    ...result,
+    amount: options.amount,
+    proof: order.proof,
+  });
   if (verified.ok !== true) throw Error("Signature verification failed.");
   return { id: result.razorpay_payment_id, verified: true as const };
 }

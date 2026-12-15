@@ -1,0 +1,370 @@
+import React, { useEffect, useRef, useState } from "react";
+import { View, Platform, Pressable } from "react-native";
+import { T, Label, Button, Field, Hint, green, amber, line, s } from "./ui";
+import { Treasury } from "../useTreasury";
+import { validAmount, amountOf, validUpi, rupees } from "../types";
+import { MerchantScanner } from "./MerchantScanner";
+import { categories, classify } from "../services/merchantQr";
+import { validKey } from "../services/razorpayService";
+import { secondsLeft, cooldownMs } from "../services/paymentRules";
+export function EmergencyVaultScanner({ m }: { m: Treasury }) {
+  const [scanner, showScanner] = useState(false),
+    [name, setName] = useState(""),
+    [detected, setDetected] = useState(-1);
+  const [prompt, setPrompt] = useState(""),
+    [key, setKey] = useState(m.data.config.razorpay_key_id),
+    [message, notify] = useState("");
+  const [receipt, showReceipt] = useState<{
+    id: string;
+    merchant: string;
+    amount: number;
+  }>();
+  const [payee, p] = useState(""),
+    [value, v] = useState(""),
+    [index, choose] = useState(-1),
+    [deadline, start] = useState(0),
+    [left, tick] = useState(90),
+    [auth, setAuth] = useState(false);
+  const pending = useRef(false),
+    mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!deadline) return;
+    const timer = setInterval(
+      () => tick(secondsLeft(deadline, performance.now())),
+      250,
+    );
+    return () => clearInterval(timer);
+  }, [deadline]);
+  function reset() {
+    notify("");
+    setPrompt("");
+    start(0);
+    tick(90);
+  }
+  const n = amountOf(value),
+    impulse = index >= 3,
+    c = m.data.config;
+  const valid =
+    validAmount(n) &&
+    validUpi(payee) &&
+    n <= m.data.balance.B &&
+    index >= 0 &&
+    !!c.onboarding_complete;
+  async function submit(sandbox = false) {
+    if (!valid || pending.current) return;
+    if (m.data.queue.some((q) => q.launched)) {
+      notify("Verify your pending transfer on Home first.");
+      return;
+    }
+    if (impulse && !deadline) {
+      start(performance.now() + cooldownMs);
+      return;
+    }
+    if (impulse && secondsLeft(deadline, performance.now()) > 0) return;
+    if (!sandbox && n < 1) {
+      setPrompt("Test checkout requires at least ₹1.");
+      return;
+    }
+    if (!sandbox && (!m.online || !validKey(key))) {
+      setPrompt(
+        !m.online
+          ? "Offline · Checkout requires internet."
+          : "Enter a test Key ID or use the local simulator.",
+      );
+      return;
+    }
+    pending.current = true;
+    notify("");
+    setAuth(true);
+    try {
+      if (!sandbox && key !== c.razorpay_key_id && !(await m.saveKey(key)))
+        return;
+      if (!impulse) {
+        const r = await m.authenticatePayment(rupees(n));
+        if (!r.success) {
+          notify(
+            Platform.OS === "web"
+              ? "Device verification unavailable or cancelled. Use a supported device or the mobile app."
+              : "Authentication required. Unlock with device credentials or biometrics.",
+          );
+          return;
+        }
+      }
+      if (!mounted.current) return;
+      const result = await m.payVault(
+        {
+          keyId: key,
+          amountInRupees: n,
+          merchantName: name,
+          merchantUpiId: payee,
+          category: categories[index],
+          bankBLabel: c.bankB_label,
+        },
+        sandbox,
+      );
+      if (!result) {
+        notify("Checkout closed. No debit recorded.");
+        return;
+      }
+      showReceipt(result);
+      reset();
+    } catch {
+      setPrompt(
+        "Checkout could not be verified. Check the test server, key and connection. Review the ledger before retrying.",
+      );
+    } finally {
+      pending.current = false;
+      if (mounted.current) setAuth(false);
+    }
+  }
+  if (receipt)
+    return (
+      <View style={[s.card, { borderColor: green }]}>
+        <Label color={green}>
+          {receipt.id
+            ? "Razorpay · Verified test payment"
+            : "Local sandbox · Simulated"}
+        </Label>
+        <T bold size={30}>
+          {rupees(receipt.amount)}
+        </T>
+        <T bold>{receipt.merchant}</T>
+        {receipt.id && (
+          <>
+            <Label>Razorpay Payment ID</Label>
+            <T color={green} bold selectable>
+              {receipt.id}
+            </T>
+          </>
+        )}
+        <View style={s.rule} />
+        <Label>
+          {receipt.id || m.demo
+            ? "Updated Vault balance"
+            : "Personal balance unchanged"}
+        </Label>
+        <T size={27} bold color={green}>
+          {rupees(m.data.balance.B)}
+        </T>
+        <Hint>No real money moved.</Hint>
+        <Button primary title="View ledger" onPress={() => m.go(3)} />
+        <Button
+          title="New payment"
+          onPress={() => {
+            showReceipt(undefined);
+            p("");
+            v("");
+            choose(-1);
+            setName("");
+            setDetected(-1);
+          }}
+        />
+      </View>
+    );
+  return (
+    <>
+      <T bold size={32}>
+        Vault UPI
+      </T>
+      <View style={[s.card, { borderColor: green }]}>
+        <Label color={green}>Bank B · {c.bankB_label}</Label>
+        <T size={28} bold color={green}>
+          {rupees(m.data.balance.B)}
+        </T>
+        <Hint>
+          Razorpay test mode · Updates the local ledger only. No money goes to
+          the scanned UPI ID.
+        </Hint>
+      </View>
+      {scanner && (
+        <MerchantScanner
+          close={() => showScanner(false)}
+          scan={(q) => {
+            p(q.payee);
+            v(q.amount);
+            setName(q.name);
+            choose(q.index);
+            setDetected(q.index);
+            reset();
+            showScanner(false);
+          }}
+        />
+      )}
+      <View style={[s.row, { alignItems: "flex-end" }]}>
+        <View style={{ flex: 1 }}>
+          <Field
+            editable={!auth}
+            label="Merchant UPI ID"
+            placeholder="merchant@upi"
+            value={payee}
+            onChangeText={(x) => {
+              p(x.trim());
+              setName("");
+              const category = classify(x.trim());
+              choose(category);
+              setDetected(category);
+              reset();
+            }}
+          />
+        </View>
+        <Button
+          title="Scan QR"
+          disabled={auth}
+          onPress={() => showScanner(true)}
+        />
+      </View>
+      {!!name && (
+        <View style={[s.card, { borderColor: green }]}>
+          <Label color={green}>Merchant name</Label>
+          <T bold size={18}>
+            {name}
+          </T>
+          {index >= 0 && (
+            <Hint>
+              {categories[index]} ·{" "}
+              {impulse ? "90-second cool-down" : "Device authentication"}
+            </Hint>
+          )}
+        </View>
+      )}
+      <Field
+        editable={!auth}
+        keyboardType="decimal-pad"
+        label="Payment amount (₹)"
+        value={value}
+        onChangeText={(x) => {
+          v(x);
+          reset();
+        }}
+      />
+      {n > m.data.balance.B && <T color={amber}>Insufficient Vault balance</T>}
+      {[0, 3].map((k) => (
+        <View key={k} style={s.card}>
+          <Label color={k ? amber : green}>
+            {k
+              ? "Non-essential · 90 seconds"
+              : "Essential · device authentication"}
+          </Label>
+          {categories.slice(k, k + 3).map((name, i) => (
+            <Pressable
+              key={name}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: index === i + k }}
+              disabled={auth || (detected >= 3 && k === 0)}
+              onPress={() => {
+                choose(i + k);
+                reset();
+              }}
+              style={[
+                s.between,
+                { minHeight: 46, borderTopWidth: 1, borderColor: line },
+              ]}
+            >
+              <T
+                bold={index === i + k}
+                color={index === i + k ? (k ? amber : green) : undefined}
+                style={{ flex: 1, opacity: detected >= 3 && k === 0 ? 0.5 : 1 }}
+              >
+                {name}
+              </T>
+              <View
+                style={{
+                  width: 16,
+                  height: 16,
+                  borderWidth: index === i + k ? 6 : 1,
+                  borderRadius: 8,
+                  borderColor: k ? amber : green,
+                }}
+              />
+            </Pressable>
+          ))}
+        </View>
+      ))}
+      {impulse && valid && (
+        <View style={[s.card, { borderColor: amber }]}>
+          <Label color={amber}>Impulse cool-down</Label>
+          <T color={amber} bold size={32}>
+            {deadline
+              ? Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0")
+              : "1:30"}
+          </T>
+          {c.drip_amount > 0 ? (
+            <T bold color={amber}>
+              This could delay your goal by{" "}
+              {Math.ceil(
+                (n * (c.drip_mode === "DAILY" ? 1 : 7)) / c.drip_amount,
+              )}{" "}
+              days at your current allowance.
+            </T>
+          ) : (
+            <T color={amber}>
+              This reduces protected savings by {rupees(n)}. Set a drip amount
+              to estimate the delay.
+            </T>
+          )}
+          <Hint>Changing payment details restarts the wait.</Hint>
+        </View>
+      )}
+      {!!message && <T color={amber}>{message}</T>}
+      {index >= 0 && !impulse && Platform.OS === "web" && (
+        <Hint>
+          Device authentication uses a local platform passkey. Your browser may
+          ask to create one for Kosh.
+        </Hint>
+      )}
+      {prompt ? (
+        <View style={[s.card, { borderColor: amber }]}>
+          <T bold>{prompt}</T>
+          <Field
+            label="Razorpay Test Key ID"
+            placeholder="rzp_test_..."
+            value={key}
+            onChangeText={(x) => setKey(x.trim())}
+            editable={!auth}
+          />
+          <Hint>Client-side Test Key ID only — never enter Key Secret</Hint>
+          <Button
+            disabled={auth || !validKey(key) || n < 1}
+            primary
+            title={m.online ? "Continue to test checkout" : "Save key offline"}
+            onPress={async () => {
+              if (m.online) await submit();
+              else if (await m.saveKey(key)) notify("Test Key ID saved.");
+            }}
+          />
+          <Button
+            disabled={auth}
+            title="Use local sandbox"
+            onPress={() => submit(true)}
+          />
+          <Button
+            disabled={auth}
+            title="Cancel"
+            onPress={() => setPrompt("")}
+          />
+        </View>
+      ) : (
+        <Button
+          busy={auth || m.busy}
+          primary
+          color={impulse ? amber : green}
+          disabled={!valid || !!(impulse && deadline && left)}
+          title={
+            impulse && !deadline
+              ? "Start 90-second cool-down"
+              : impulse
+                ? "Pay via Razorpay · Test"
+                : "Authenticate & pay"
+          }
+          onPress={() => submit()}
+        />
+      )}
+    </>
+  );
+}

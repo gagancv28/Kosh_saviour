@@ -228,6 +228,14 @@ export async function saveConfig(db: DB, c: Config, a: number, b: number) {
   )
     throw Error("Enter an Android package name and four account digits.");
   const { config: old, queue } = await read(db);
+  if (
+    queue.some((q) => q.kind === "DRIP") &&
+    (old.drip_amount !== c.drip_amount || old.drip_mode !== c.drip_mode)
+  ) {
+    throw Error(
+      "Release or skip the due drip on Home before changing the schedule.",
+    );
+  }
 
   if (
     queue.length &&

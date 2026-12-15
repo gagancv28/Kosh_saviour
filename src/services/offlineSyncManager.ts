@@ -26,7 +26,10 @@ export function subscribe(change: (online: boolean) => void) {
     if (s === "active")
       void NetInfo.refresh()
         .then(receive)
-        .catch(() => change(false));
+        .catch(() => {
+          previous = false;
+          change(false);
+        });
   });
   return () => {
     off();
