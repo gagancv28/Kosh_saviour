@@ -31,6 +31,71 @@ async function setup(db: SQLiteDatabase, a = 0, b = 0) {
     store.saveConfig(db, { ...config, ...fixture }, a, b),
   );
 }
+test("Vault deposits persist with optional ledger entries and no credit splits", async () => {
+  let db = await ledger("deposits");
+  await setup(db, 1500, 81.12);
+  const before = await store.read(db);
+  await db.withTransactionAsync(() =>
+    store.topUpVault(db, 10.05, "  Interest  "),
+  );
+  const logged = await store.read(db);
+  assert.deepEqual(logged.balance, { A: 1500, B: 91.17 });
+  const deposit = logged.rows.find((t) => t.category === "VAULT_DEPOSIT")!;
+  assert.equal(deposit.merchant, "Interest");
+  assert.equal(deposit.type, "CREDIT");
+  assert.equal(deposit.account, "B");
+  assert.equal(deposit.amount, 10.05);
+  assert.equal(
+    realizedSaveRatio([
+      { ...deposit, account: "A", category: "ESSENTIAL" },
+      deposit,
+    ]),
+    0,
+  );
+  await db.withTransactionAsync(() =>
+    store.topUpVault(db, 20.01, "Private", false),
+  );
+  await db.closeAsync();
+  db = await ledger("deposits");
+  const saved = await store.read(db);
+  assert.deepEqual(saved.balance, { A: 1500, B: 111.18 });
+  assert.deepEqual(saved.rows, logged.rows);
+  assert.equal(saved.rows.length, before.rows.length + 1);
+  assert.deepEqual(saved.queue, before.queue);
+  assert.deepEqual(saved.weights, before.weights);
+  for (const amount of [0, -1, 0.001, NaN, Infinity]) {
+    await assert.rejects(
+      store.topUpVault(db, amount, "", false),
+      /valid deposit/,
+    );
+  }
+  await assert.rejects(store.ingest(db, deposit, false), /No clear/);
+  assert.deepEqual((await store.read(db)).balance, saved.balance);
+  await db.closeAsync();
+});
+test("upgrading the old category constraint preserves receipts and posts each deposit once", async () => {
+  const db = await open("legacy-deposits");
+  await db.withTransactionAsync(() =>
+    db.execAsync(`
+    CREATE TABLE transactions(id TEXT PRIMARY KEY,type TEXT,amount REAL,merchant TEXT,
+      category TEXT CHECK(category IN ('ESSENTIAL','RECURRING_BILL','IMPULSE','VAULT_TRANSFER')),
+      timestamp INTEGER,is_recurring INTEGER,account TEXT,source TEXT,razorpay_payment_id TEXT,spend_category TEXT);
+    CREATE UNIQUE INDEX unique_gateway_payment ON transactions(razorpay_payment_id);
+    INSERT INTO transactions VALUES('old','DEBIT',25,'Apollo','ESSENTIAL',1,0,'B','gateway','pay_old','Medical');
+    CREATE TABLE balances(account TEXT PRIMARY KEY,paise INTEGER NOT NULL);
+    INSERT INTO balances VALUES('B',7500);
+    CREATE TRIGGER post_balance AFTER INSERT ON transactions BEGIN UPDATE balances SET paise=0; END;
+  `),
+  );
+  await store.initialize(db, false);
+  await db.withTransactionAsync(() => store.topUpVault(db, 1.25, " "));
+  const state = await store.read(db);
+  assert.deepEqual(state.balance, { A: 0, B: 76.25 });
+  assert.equal(state.rows[0].merchant, "Direct Vault Deposit");
+  assert.equal(state.rows[1].razorpay_payment_id, "pay_old");
+  assert.equal(state.rows[1].spend_category, "Medical");
+  await db.closeAsync();
+});
 test("web SQLite persists a trained offline split and balances across cold restarts and reset", async () => {
   let db = await ledger("primary");
   const fresh = await store.read(db);

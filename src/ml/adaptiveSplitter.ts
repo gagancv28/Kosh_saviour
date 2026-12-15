@@ -174,7 +174,12 @@ export function realizedSaveRatio(rows: Tx[]) {
   let income = 0,
     netVault = 0;
   for (const t of rows) {
-    if (t.source === "opening" || t.id === "opening") continue;
+    if (
+      t.source === "opening" ||
+      t.id === "opening" ||
+      t.category === "VAULT_DEPOSIT"
+    )
+      continue;
     if (
       t.account === "A" &&
       t.type === "CREDIT" &&

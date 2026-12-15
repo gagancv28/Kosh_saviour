@@ -385,6 +385,8 @@ export function useTreasury() {
     checkout,
     payVault,
     saveKey: (key: string) => dispatch((d) => db.saveTestKey(d, key)),
+    topUp: (amount: number, note: string, log: boolean) =>
+      dispatch((d) => db.topUpVault(d, amount, note, log)),
     confirm,
   };
 }

@@ -6,6 +6,7 @@ import {
   Weights,
   Entry,
   validAmount,
+  vaultDepositLabel,
   nextRelease,
   validUpi,
 } from "../types";
@@ -88,6 +89,11 @@ export async function openStore(demo: boolean) {
   ).openDatabaseAsync(demo ? "kosh-demo.db" : "kosh.db");
   return initialize(db, demo);
 }
+const transactionsTable = `CREATE TABLE IF NOT EXISTS transactions(
+  id TEXT PRIMARY KEY,type TEXT CHECK(type IN ('CREDIT','DEBIT')),amount REAL CHECK(amount>0),
+  merchant TEXT,category TEXT CHECK(category IN ('ESSENTIAL','RECURRING_BILL','IMPULSE','VAULT_TRANSFER','VAULT_DEPOSIT')),
+  timestamp INTEGER,is_recurring INTEGER,account TEXT,source TEXT,razorpay_payment_id TEXT,spend_category TEXT
+)`;
 export async function initialize(db: DB, demo: boolean) {
   await db.execAsync(
     "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;",
@@ -95,8 +101,7 @@ export async function initialize(db: DB, demo: boolean) {
   await db.withTransactionAsync(async () => {
     await db.execAsync(`
  CREATE TABLE IF NOT EXISTS user_config(id INTEGER PRIMARY KEY CHECK(id=1),bankA_label TEXT,bankB_upi_id TEXT,bankB_label TEXT,drip_mode TEXT CHECK(drip_mode IN ('DAILY','WEEKLY')),drip_amount REAL,onboarding_complete INTEGER,bankA_upi_id TEXT,next_drip INTEGER,alerts_package TEXT,account_suffix TEXT);
- CREATE TABLE IF NOT EXISTS transactions(id TEXT PRIMARY KEY,type TEXT CHECK(type IN ('CREDIT','DEBIT')),amount REAL CHECK(amount>0),merchant TEXT,category TEXT CHECK(category IN ('ESSENTIAL','RECURRING_BILL','IMPULSE','VAULT_TRANSFER')),timestamp INTEGER,is_recurring INTEGER,account TEXT,source TEXT);
- CREATE INDEX IF NOT EXISTS tx_time ON transactions(timestamp DESC);
+ ${transactionsTable};
  CREATE TABLE IF NOT EXISTS ml_weights(id INTEGER PRIMARY KEY CHECK(id=1),base_save_ratio REAL DEFAULT 0.55,burn_sensitivity REAL DEFAULT 1.0,safety_buffer_multiplier REAL DEFAULT 1.15,samples_learned INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS transfer_queue(id TEXT PRIMARY KEY,credit_amount REAL,recommended_lock REAL,final_lock REAL,status TEXT CHECK(status IN ('QUEUED_OFFLINE','AWAITING_UPI','COMPLETED','DISMISSED')),created_at INTEGER,kind TEXT,payee TEXT,launched INTEGER DEFAULT 0,reason TEXT,confidence REAL,trained INTEGER DEFAULT 0);
  INSERT OR IGNORE INTO ml_weights(id) VALUES(1);`);
@@ -113,9 +118,25 @@ export async function initialize(db: DB, demo: boolean) {
           "ALTER TABLE " + table + " ADD COLUMN " + column + " TEXT",
         );
     }
-    await db.execAsync(
-      "CREATE UNIQUE INDEX IF NOT EXISTS unique_gateway_payment ON transactions(razorpay_payment_id)",
+    const schema = await db.getFirstAsync<{ sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE type='table' AND name='transactions'",
     );
+    // SQLite requires a rebuild to expand CHECK. Copy before installing the balance trigger.
+    if (schema && !schema.sql.includes("VAULT_DEPOSIT")) {
+      const fields =
+        "rowid,id,type,amount,merchant,category,timestamp,is_recurring,account,source,razorpay_payment_id,spend_category";
+      await db.execAsync(`
+        DROP TRIGGER IF EXISTS post_balance;
+        ALTER TABLE transactions RENAME TO transactions_legacy;
+        ${transactionsTable};
+        INSERT INTO transactions (${fields}) SELECT ${fields} FROM transactions_legacy;
+        DROP TABLE transactions_legacy;
+      `);
+    }
+    await db.execAsync(`
+      CREATE INDEX IF NOT EXISTS tx_time ON transactions(timestamp DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS unique_gateway_payment ON transactions(razorpay_payment_id);
+    `);
     const columns = await db.getAllAsync<{ name: string }>(
       "PRAGMA table_info(user_config)",
     );
@@ -310,6 +331,33 @@ async function enqueue(
     score,
   );
 }
+export async function topUpVault(
+  db: DB,
+  amount: number,
+  note: string,
+  log = true,
+) {
+  if (!validAmount(amount)) throw Error("Enter a valid deposit amount.");
+  if (log) {
+    // post_balance credits Bank B in the same statement.
+    return record(
+      db,
+      uid(),
+      "B",
+      "CREDIT",
+      amount,
+      note.trim() || vaultDepositLabel,
+      "VAULT_DEPOSIT",
+      Date.now(),
+      "manual",
+    );
+  }
+  const result = await db.runAsync(
+    "UPDATE balances SET paise=paise+? WHERE account='B'",
+    Math.round(amount * 100),
+  );
+  if (result.changes !== 1) throw Error("Vault balance unavailable.");
+}
 export async function ingest(
   db: DB,
   text: string | Entry,
@@ -326,7 +374,8 @@ export async function ingest(
     !t ||
     !validAmount(t.amount) ||
     !t.merchant.trim() ||
-    t.category === "VAULT_TRANSFER"
+    t.category === "VAULT_TRANSFER" ||
+    t.category === "VAULT_DEPOSIT"
   ) {
     if (automatic) return;
     throw Error(

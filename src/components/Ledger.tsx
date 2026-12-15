@@ -40,7 +40,7 @@ export function Ledger({ m }: { m: Treasury }) {
         <Hint>
           {actual === null
             ? "Add income to measure your save ratio."
-            : "Save ratio tracks net vault growth against income, excluding opening balances."}
+            : "Save ratio tracks net vault growth against income, excluding opening balances and manual top-ups."}
         </Hint>
         <Hint>Model target · {(w.base_save_ratio * 100).toFixed(1)}%</Hint>
         <Hint>

@@ -1,5 +1,10 @@
 export type Category =
-  "ESSENTIAL" | "RECURRING_BILL" | "IMPULSE" | "VAULT_TRANSFER";
+  | "ESSENTIAL"
+  | "RECURRING_BILL"
+  | "IMPULSE"
+  | "VAULT_TRANSFER"
+  | "VAULT_DEPOSIT";
+export const vaultDepositLabel = "Direct Vault Deposit";
 export type Tx = {
   id: string;
   type: "CREDIT" | "DEBIT";

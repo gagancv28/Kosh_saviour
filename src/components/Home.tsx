@@ -14,6 +14,7 @@ import {
   Wallet,
   LockKeyhole,
   ChevronRight,
+  Check,
   X,
 } from "lucide-react-native";
 import Slider from "@react-native-community/slider";
@@ -39,6 +40,7 @@ import {
   amountOf,
   validAmount,
   vaultFraction,
+  vaultDepositLabel,
   rupees,
   money,
 } from "../types";
@@ -74,15 +76,17 @@ export function Row({ t, c }: { t: Tx; c: Config }) {
           })}{" "}
           · {t.account === "A" ? c.bankA_label : c.bankB_label} ·{" "}
           {t.spend_category ||
-            (t.category === "VAULT_TRANSFER"
-              ? "Transfer"
-              : credit
-                ? "Income"
-                : t.category === "RECURRING_BILL"
-                  ? "Bill"
-                  : t.category === "IMPULSE"
-                    ? "Impulse"
-                    : "Essential")}
+            (t.category === "VAULT_DEPOSIT"
+              ? "Vault deposit"
+              : t.category === "VAULT_TRANSFER"
+                ? "Transfer"
+                : credit
+                  ? "Income"
+                  : t.category === "RECURRING_BILL"
+                    ? "Bill"
+                    : t.category === "IMPULSE"
+                      ? "Impulse"
+                      : "Essential")}
         </Hint>
         {(t.razorpay_payment_id || t.source === "sandbox") && (
           <View
@@ -110,6 +114,7 @@ export function Row({ t, c }: { t: Tx; c: Config }) {
     </View>
   );
 }
+type EntryMode = Tx["type"] | "TOP_UP";
 function Incoming({
   m,
   close,
@@ -117,11 +122,13 @@ function Incoming({
 }: {
   m: Treasury;
   close: () => void;
-  type: Tx["type"];
+  type: EntryMode;
 }) {
   const credit = type === "CREDIT",
+    deposit = type === "TOP_UP",
     c = m.data.config;
   const [sms, setSms] = useState(""),
+    [log, setLog] = useState(true),
     [value, setAmount] = useState(""),
     [merchant, setMerchant] = useState(""),
     [category, choose] = useState<Entry["category"]>("ESSENTIAL"),
@@ -129,7 +136,7 @@ function Incoming({
   const pending = React.useRef(false);
   const parsed = parseBankSms(sms);
   const amount = amountOf(value),
-    insufficient = !credit && amount > m.data.balance.A;
+    insufficient = type === "DEBIT" && amount > m.data.balance.A;
   const invalidSms = !!sms.trim() && parsed?.type !== type;
   const valid = validAmount(amount) && !insufficient && !invalidSms;
   function parse(text: string) {
@@ -151,12 +158,14 @@ function Incoming({
     pending.current = true;
     try {
       if (
-        await m.ingest({
-          type,
-          amount,
-          category,
-          merchant: merchant.trim() || (credit ? "Credit" : "Expense"),
-        })
+        deposit
+          ? await m.topUp(amount, merchant, log)
+          : await m.ingest({
+              type,
+              amount,
+              category,
+              merchant: merchant.trim() || (credit ? "Credit" : "Expense"),
+            })
       )
         close();
     } finally {
@@ -182,7 +191,7 @@ function Incoming({
             }}
           >
             <View style={s.between}>
-              <Label>{c.bankA_label}</Label>
+              <Label>{deposit ? c.bankB_label : c.bankA_label}</Label>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Close"
@@ -193,25 +202,38 @@ function Incoming({
               </Pressable>
             </View>
             <T bold size={27}>
-              {credit ? "Add credit" : "Log spend"}
+              {deposit
+                ? "Add to Vault (Bank B)"
+                : credit
+                  ? "Add credit"
+                  : "Log spend"}
             </T>
-            <Hint>
-              Enter details or paste a {credit ? "credit" : "debit"} alert.
-              Check the amount before saving. Exclude transfers already recorded
-              here.
-            </Hint>
-            <Field
-              label="Bank SMS or notification · Optional"
-              value={sms}
-              onChangeText={parse}
-              multiline
-              style={{ minHeight: 78, textAlignVertical: "top" }}
-            />
-            {invalidSms && (
-              <T color={amber}>
-                No clear {credit ? "credit" : "debit"} detected. Check the alert
-                or clear it to enter manually.
-              </T>
+            {deposit ? (
+              <Hint>
+                Record money already in your Vault. This updates Kosh locally
+                and leaves Bank A unchanged.
+              </Hint>
+            ) : (
+              <>
+                <Hint>
+                  Enter details or paste a {credit ? "credit" : "debit"} alert.
+                  Check the amount before saving. Exclude transfers already
+                  recorded here.
+                </Hint>
+                <Field
+                  label="Bank SMS or notification · Optional"
+                  value={sms}
+                  onChangeText={parse}
+                  multiline
+                  style={{ minHeight: 78, textAlignVertical: "top" }}
+                />
+                {invalidSms && (
+                  <T color={amber}>
+                    No clear {credit ? "credit" : "debit"} detected. Check the
+                    alert or clear it to enter manually.
+                  </T>
+                )}
+              </>
             )}
             <Field
               label="Amount (₹)"
@@ -226,11 +248,53 @@ function Incoming({
               </T>
             )}
             <Field
-              label={credit ? "Source · Optional" : "Merchant · Optional"}
+              label={
+                deposit
+                  ? "Note / source · Optional"
+                  : credit
+                    ? "Source · Optional"
+                    : "Merchant · Optional"
+              }
+              placeholder={deposit ? vaultDepositLabel : undefined}
               value={merchant}
               onChangeText={setMerchant}
             />
-            {!credit && (
+            {deposit && (
+              <>
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: log }}
+                  onPress={() => setLog((v) => !v)}
+                  style={[s.row, { minHeight: 44 }]}
+                >
+                  <View
+                    style={{
+                      width: 22,
+                      height: 22,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderWidth: 1,
+                      borderColor: green,
+                      backgroundColor: log ? green : "white",
+                    }}
+                  >
+                    {log && <Check color="white" size={16} />}
+                  </View>
+                  <T style={{ flex: 1 }}>Log in transaction ledger</T>
+                </Pressable>
+                {!log && (
+                  <Hint>
+                    Only the balance will be saved. The note will be discarded.
+                  </Hint>
+                )}
+                {!!value.trim() && !valid && (
+                  <T color={amber}>
+                    Enter ₹0.01 to ₹9,99,99,999 with up to two decimal places.
+                  </T>
+                )}
+              </>
+            )}
+            {type === "DEBIT" && (
               <View style={{ gap: 8 }}>
                 <Label>Spend category</Label>
                 {(
@@ -251,7 +315,13 @@ function Incoming({
             )}
             {!!m.error && <T color={amber}>{m.error}</T>}
             <Button
-              title={credit ? "Add & calculate split" : "Save expense"}
+              title={
+                deposit
+                  ? `Add ${rupees(valid ? amount : 0)} to Vault`
+                  : credit
+                    ? "Add & calculate split"
+                    : "Save expense"
+              }
               disabled={!valid}
               primary
               busy={busy}
@@ -400,7 +470,7 @@ function Split({ m, q }: { m: Treasury; q: Item }) {
   );
 }
 export function Home({ m }: { m: Treasury }) {
-  const [modal, show] = useState<Tx["type"] | null>(null);
+  const [modal, show] = useState<EntryMode | null>(null);
   const { balance: b, config: c, rows, queue } = m.data;
   const share = vaultFraction(b);
   return (
@@ -417,7 +487,7 @@ export function Home({ m }: { m: Treasury }) {
           })}
         </Label>
       </View>
-      <View style={s.row}>
+      <View style={[s.row, { alignItems: "stretch" }]}>
         {(["A", "B"] as const).map((k, i) => {
           const Icon = i ? LockKeyhole : Wallet,
             color = i ? green : ink;
@@ -448,6 +518,29 @@ export function Home({ m }: { m: Treasury }) {
               <T size={12} color={color} numberOfLines={1}>
                 {i ? c.bankB_label : c.bankA_label}
               </T>
+              {k === "B" && (
+                <Pressable
+                  accessibilityRole="button"
+                  hitSlop={4}
+                  onPress={() => {
+                    m.setError("");
+                    show("TOP_UP");
+                  }}
+                  style={({ pressed }) => ({
+                    marginTop: 4,
+                    minHeight: 36,
+                    borderWidth: 1,
+                    borderColor: green,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    opacity: pressed ? 0.65 : 1,
+                  })}
+                >
+                  <T bold color={green} size={13}>
+                    + Top up
+                  </T>
+                </Pressable>
+              )}
             </View>
           );
         })}
