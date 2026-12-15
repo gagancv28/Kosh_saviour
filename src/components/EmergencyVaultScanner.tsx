@@ -1,18 +1,29 @@
 import React, { useEffect, useRef, useState } from "react";
-import { View, Platform, Pressable } from "react-native";
-import { T, Label, Button, Field, Hint, green, amber, line, s } from "./ui";
+import { View, Platform, Pressable, Modal } from "react-native";
+import {
+  T,
+  Label,
+  Button,
+  Field,
+  Hint,
+  green,
+  amber,
+  line,
+  s,
+  paper,
+  ink,
+} from "./ui";
 import { Treasury } from "../useTreasury";
 import { validAmount, amountOf, validUpi, rupees } from "../types";
 import { MerchantScanner } from "./MerchantScanner";
 import { categories, classify } from "../services/merchantQr";
-import { validKey } from "../services/razorpayService";
+import { canCheckout } from "../services/razorpayService";
 import { secondsLeft, cooldownMs } from "../services/paymentRules";
 export function EmergencyVaultScanner({ m }: { m: Treasury }) {
   const [scanner, showScanner] = useState(false),
     [name, setName] = useState(""),
     [detected, setDetected] = useState(-1);
-  const [prompt, setPrompt] = useState(""),
-    [key, setKey] = useState(m.data.config.razorpay_key_id),
+  const [prompt, setPrompt] = useState(false),
     [message, notify] = useState("");
   const [receipt, showReceipt] = useState<{
     id: string;
@@ -46,7 +57,7 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
   }, [deadline]);
   function reset() {
     notify("");
-    setPrompt("");
+    setPrompt(false);
     start(0);
     tick(90);
   }
@@ -70,25 +81,11 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
       return;
     }
     if (impulse && secondsLeft(deadline, performance.now()) > 0) return;
-    if (!sandbox && n < 1) {
-      setPrompt("Test checkout requires at least ₹1.");
-      return;
-    }
-    if (!sandbox && (!m.online || !validKey(key))) {
-      setPrompt(
-        !m.online
-          ? "Offline · Checkout requires internet."
-          : "Enter a test Key ID or use the local simulator.",
-      );
-      return;
-    }
     pending.current = true;
     notify("");
     setAuth(true);
     try {
-      if (!sandbox && key !== c.razorpay_key_id && !(await m.saveKey(key)))
-        return;
-      if (!impulse) {
+      if (!sandbox && !impulse) {
         const r = await m.authenticatePayment(rupees(n));
         if (!r.success) {
           notify(
@@ -100,9 +97,13 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
         }
       }
       if (!mounted.current) return;
+      if (!sandbox && !canCheckout(m.online, n)) {
+        setPrompt(true);
+        return;
+      }
+      setPrompt(false);
       const result = await m.payVault(
         {
-          keyId: key,
           amountInRupees: n,
           merchantName: name,
           merchantUpiId: payee,
@@ -118,8 +119,8 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
       showReceipt(result);
       reset();
     } catch {
-      setPrompt(
-        "Checkout could not be verified. Check the test server, key and connection. Review the ledger before retrying.",
+      notify(
+        "Checkout could not be verified. Review the ledger before retrying.",
       );
     } finally {
       pending.current = false;
@@ -181,8 +182,10 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
           {rupees(m.data.balance.B)}
         </T>
         <Hint>
-          Razorpay test mode · Updates the local ledger only. No money goes to
-          the scanned UPI ID.
+          {canCheckout(m.online, n || 1)
+            ? "Razorpay test mode"
+            : "Local sandbox"}{" "}
+          · No money goes to the scanned UPI ID.
         </Hint>
       </View>
       {(scanner || !!m.qrImage) && (
@@ -327,53 +330,73 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
           ask to create one for Kosh.
         </Hint>
       )}
-      {prompt ? (
-        <View style={[s.card, { borderColor: amber }]}>
-          <T bold>{prompt}</T>
-          <Field
-            label="Razorpay Test Key ID"
-            placeholder="rzp_test_..."
-            value={key}
-            onChangeText={(x) => setKey(x.trim())}
-            editable={!auth}
-          />
-          <Hint>Client-side Test Key ID only — never enter Key Secret</Hint>
-          <Button
-            disabled={auth || !validKey(key) || n < 1}
-            primary
-            title={m.online ? "Continue to test checkout" : "Save key offline"}
-            onPress={async () => {
-              if (m.online) await submit();
-              else if (await m.saveKey(key)) notify("Test Key ID saved.");
+      {prompt && (
+        <Modal animationType="slide" onRequestClose={() => setPrompt(false)}>
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: paper,
+              justifyContent: "center",
+              padding: 20,
             }}
-          />
-          <Button
-            disabled={auth}
-            title="Use local sandbox"
-            onPress={() => submit(true)}
-          />
-          <Button
-            disabled={auth}
-            title="Cancel"
-            onPress={() => setPrompt("")}
-          />
-        </View>
-      ) : (
-        <Button
-          busy={auth || m.busy}
-          primary
-          color={impulse ? amber : green}
-          disabled={!valid || !!(impulse && deadline && left)}
-          title={
-            impulse && !deadline
-              ? "Start 90-second cool-down"
-              : impulse
-                ? "Pay via Razorpay · Test"
-                : "Authenticate & pay"
-          }
-          onPress={() => submit()}
-        />
+          >
+            <View
+              style={[
+                s.card,
+                {
+                  borderColor: ink,
+                  maxWidth: 480,
+                  width: "100%",
+                  alignSelf: "center",
+                },
+              ]}
+            >
+              <Label color={green}>Local sandbox</Label>
+              <T size={24} bold>
+                Confirm sandbox payment
+              </T>
+              <T bold size={26} color={green}>
+                {rupees(n)}
+              </T>
+              <T>{name || payee}</T>
+              {!!name && <Hint>{payee}</Hint>}
+              <Hint>
+                {m.demo
+                  ? "This simulation updates your demo Vault."
+                  : "Your personal balances will stay unchanged."}{" "}
+                No real money moves.
+              </Hint>
+              <Button
+                primary
+                busy={auth}
+                title="Confirm sandbox payment"
+                onPress={() => submit(true)}
+              />
+              <Button
+                title="Cancel"
+                disabled={auth}
+                onPress={() => setPrompt(false)}
+              />
+            </View>
+          </View>
+        </Modal>
       )}
+      <Button
+        busy={auth || m.busy}
+        primary
+        color={impulse ? amber : green}
+        disabled={!valid || !!(impulse && deadline && left)}
+        title={
+          impulse && !deadline
+            ? "Start 90-second cool-down"
+            : impulse
+              ? canCheckout(m.online, n)
+                ? "Pay via Razorpay · Test"
+                : "Review sandbox payment"
+              : "Authenticate & pay"
+        }
+        onPress={() => submit()}
+      />
     </>
   );
 }

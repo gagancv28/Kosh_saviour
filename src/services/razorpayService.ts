@@ -1,7 +1,6 @@
 import { validUpi, validAmount } from "../types";
 import { categories } from "./merchantQr";
 export type VaultPayment = {
-  keyId: string;
   amountInRupees: number;
   merchantName: string;
   merchantUpiId: string;
@@ -13,17 +12,20 @@ export const validKey = (id: string) =>
   /^rzp_test_[a-zA-Z0-9]{10,32}$/.test(id);
 export const validPaymentId = (id: string) =>
   /^pay_[a-zA-Z0-9]{6,64}$/.test(id);
-const envKey = process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID?.trim() || "";
-export const defaultKey = validKey(envKey) ? envKey : "";
+function checkoutKey() {
+  return process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID?.trim() || "";
+}
+export const canCheckout = (online: boolean, amount: number) =>
+  online && amount >= 1 && validKey(checkoutKey());
 export function checkoutOptions(p: VaultPayment, orderId?: string) {
   if (
-    !validKey(p.keyId) ||
+    !validKey(checkoutKey()) ||
     !validUpi(p.merchantUpiId) ||
     !validAmount(p.amountInRupees)
   )
     throw Error("Invalid test checkout details.");
   return {
-    key: p.keyId,
+    key: checkoutKey(),
     amount: Math.round(p.amountInRupees * 100),
     currency: "INR",
     name: "Kosh Vault UPI",
@@ -71,7 +73,7 @@ async function post(path: string, body: object) {
 export async function openRazorpayCheckout(p: VaultPayment, host: Host) {
   const options = checkoutOptions(p);
   const order = await post("/order", {
-    keyId: p.keyId,
+    keyId: options.key,
     amount: options.amount,
   });
   if (!/^order_[a-zA-Z0-9]+$/.test(order.id) || order.amount !== options.amount)

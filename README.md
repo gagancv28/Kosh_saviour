@@ -24,6 +24,12 @@ Open [the standalone build](http://localhost:4175). Restart the server after reb
 4. In **Drip & Rules**, save changes to account details and the allowance. Drips fall due at 8 AM local time daily or on Mondays. The app queues one release when it next runs or resumes. Missed intervals do not accumulate. The release button requires a due item, available funds and connectivity. Resolve a pending release before changing its schedule.
 5. **Load Sample Demo Data** in setup or **Drip & Rules → Data Management** opens a separate sample database. Return to your own accounts from Data Management. A sample QR fills a form only.
 
+### Fund the Vault
+
+Choose **Home → + Top up → From Bank A** to review a transfer to your own Vault UPI ID. Online personal accounts on mobile launch UPI. Verify success in your bank app before confirming in Kosh. A pending review survives a restart. Desktop, demo and offline transfers use a clearly marked simulation. Confirming that simulation moves the amount between your two local balances. Turning off ledger logging skips the history entry.
+
+**Receive via QR** creates a request for Bank B. Leave the amount blank to let the sender choose it. Check Bank B for the incoming credit and confirm the amount once. A QR request alone cannot verify payment. Both funding modes leave model decisions unchanged.
+
 ### Scan a merchant QR
 
 Open **Vault UPI → Scan QR**. Keep all four corners inside the guide. Use zoom for a small code, or try Flash if the camera supports it. Browser camera access needs HTTPS or localhost. **Upload QR Image** and the two sample merchants work without camera permission. Kosh decodes images locally. Check the payee, amount and category before approving a payment.
@@ -50,7 +56,7 @@ Self-transfers are user-confirmed. Choose the correct funding account in your UP
 **Vault UPI uses Razorpay test mode only.** A successful test payment updates the selected local ledger. It does not settle funds to the scanned VPA. The local simulator only posts to sample accounts. Essential purchases use device authentication or a browser platform passkey. Non-essential payments wait 90 seconds. Changing details restarts the timer. QR classification is heuristic.
 
 - Publish the `dist` directory built by `npm run build:web`. Vercel and Netlify configuration and test function handlers are included. Use HTTPS for cameras and passkeys. Static-only hosting requires a separate checkout API.
-- To enable test checkout set **server-only** `KOSH_TEST_SECRET` and `KOSH_TEST_KEY_ID` on the function host. Enter the matching test Key ID in Rules. Optional `EXPO_PUBLIC_RAZORPAY_KEY_ID` provides a public build-time default. Never put secrets in client variables or commit credential files.
+- To enable test checkout set **server-only** `KOSH_TEST_SECRET` and `KOSH_TEST_KEY_ID` on the function host. Set the matching public test ID in `EXPO_PUBLIC_RAZORPAY_KEY_ID` before building. Without it, or while offline, Vault UPI offers a local sandbox confirmation. Never put secrets in client variables or commit credential files.
 - Web uses same-origin `/api/razorpay` by default. For native builds set `EXPO_PUBLIC_RAZORPAY_SERVER` to your HTTPS API base including that path. The development loopback default requires a local server and Android USB port reversal on a physical device. For a Windows-only local test server, build with `npm run build:test-preview` and run `.\preview\start-test.ps1 -CsvPath <private-two-column-test-credential-file>` from PowerShell. This serves port 4174 on loopback.
 - The gateway receives the amount in paise and the public test ID. Checkout also receives the account label and merchant name or UPI ID for its description. Verification uses the original order and Razorpay signature. Serverless handlers additionally authenticate the order amount and expiry across instances. A unique reference index prevents duplicate ledger debits. Failed or cancelled payments do not produce a receipt. Check the test dashboard after interruptions. Order reconciliation is manual.
 - Before exposing test endpoints publicly, restrict access and rate-limit at the hosting edge. Use separate production signing identities for store builds. This repository includes no live-money Razorpay processing.

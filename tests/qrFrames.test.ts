@@ -2,6 +2,25 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { centerCrop, decodeFrame } from "../src/services/qrFrames";
 import { parseMerchantQr, samples } from "../src/services/merchantQr";
+import { vaultRequest } from "../src/services/paymentRules";
+
+test("Bank B QR round trips open and fixed requests with escaped labels", () => {
+  for (const amount of [undefined, 190.5]) {
+    const uri = vaultRequest("vault@bank", "Savings & fees", amount);
+    assert.equal(
+      uri,
+      "upi://pay?pa=vault%40bank&pn=Savings%20%26%20fees&cu=INR" +
+        (amount ? "&am=190.50" : "") +
+        "&tn=Kosh%20Vault",
+    );
+    const q = parseMerchantQr(fixture(uri, 0, 255, 5, false)!);
+    assert.equal(q.amount, amount ? "190.50" : "");
+    assert.equal(q.payee, "vault@bank");
+    assert.equal(q.name, "Savings & fees");
+  }
+  assert.throws(() => vaultRequest("bad@bank&am=99", "Vault"));
+  assert.throws(() => vaultRequest("valid@bank", "Vault", -10));
+});
 
 const QRCode = require("qrcode-terminal/vendor/QRCode");
 const levels = require("qrcode-terminal/vendor/QRCode/QRErrorCorrectLevel");

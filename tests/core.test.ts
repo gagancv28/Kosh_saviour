@@ -186,14 +186,20 @@ test("personal setup is unseeded and account suffix gates alerts", async () => {
 import { parseMerchantQr, samples, classify } from "../src/services/merchantQr";
 import {
   checkoutOptions,
+  canCheckout,
   checkoutHtml,
   VaultPayment,
   validKey,
 } from "../src/services/razorpayService";
 import { createHmac } from "node:crypto";
 const { createGateway } = require("../preview/razorpay.cjs");
+const testId = [
+  "rzp",
+  "test",
+  require("node:crypto").randomBytes(8).toString("hex"),
+].join("_");
+process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID = testId;
 const payment: VaultPayment = {
-  keyId: "rzp_test_abcdefgh123456",
   amountInRupees: 480.15,
   merchantName: "Apollo Pharmacy",
   merchantUpiId: "apollo.meds@icici",
@@ -236,8 +242,17 @@ test("test-only checkout, paise conversion and safe HTML", () => {
     checkoutOptions(payment).description,
     "Vault Payout (SBI) → Apollo Pharmacy",
   );
-  assert.equal(validKey("rzp_live_abcdefgh123456"), false);
-  assert.throws(() => checkoutOptions({ ...payment, keyId: "secret" }));
+  assert.equal(validKey(testId.replace("test", "live")), false);
+  assert.equal(canCheckout(false, 480), false);
+  assert.equal(canCheckout(true, 480), true);
+  assert.equal(checkoutOptions(payment).key, testId);
+  delete process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID;
+  try {
+    assert.equal(canCheckout(true, 480), false);
+    assert.throws(() => checkoutOptions(payment));
+  } finally {
+    process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID = testId;
+  }
   assert.ok(
     !checkoutHtml(
       checkoutOptions({
@@ -249,11 +264,11 @@ test("test-only checkout, paise conversion and safe HTML", () => {
 });
 test("server verifies signatures against the original amount and order exactly once", async () => {
   const secret = "fixture-only";
-  const gw = createGateway(payment.keyId, secret, async () => ({
+  const gw = createGateway(testId, secret, async () => ({
     ok: true,
     json: async () => ({ id: "order_123", amount: 48015, currency: "INR" }),
   }));
-  const order = await gw("/order", { keyId: payment.keyId, amount: 48015 });
+  const order = await gw("/order", { keyId: testId, amount: 48015 });
   const result = {
     amount: 48015,
     razorpay_order_id: order.id,
@@ -272,8 +287,6 @@ test("server verifies signatures against the original amount and order exactly o
 });
 test("only verified test payments debit Bank B once and retain the receipt", async () => {
   const d = await store.initialize(sqlite(), true);
-  await store.saveTestKey(d, payment.keyId);
-  await assert.rejects(store.saveTestKey(d, "rzp_live_12345678901234"));
   const before = await store.read(d);
   const receipt = { id: "pay_1234567890", verified: true };
   await assert.rejects(
@@ -283,7 +296,7 @@ test("only verified test payments debit Bank B once and retain the receipt", asy
   await assert.rejects(store.debitVault(d, payment, receipt));
   await store.initialize(d, true);
   const after = await store.read(d);
-  assert.equal(after.config.razorpay_key_id, payment.keyId);
+  assert.ok(!("razorpay_key_id" in after.config));
   assert.equal(after.balance.B, before.balance.B - 480.15);
   assert.equal(after.balance.A, before.balance.A);
   assert.equal(after.rows[0].merchant, payment.merchantName);
@@ -296,12 +309,12 @@ test("checkout cancellation and a bad signature never produce a receipt", async 
     await import("../src/services/razorpayService");
   const original = globalThis.fetch;
   const fakeSecret = "test-fixture";
-  const gateway = createGateway(payment.keyId, fakeSecret, async () => ({
+  const gateway = createGateway(testId, fakeSecret, async () => ({
     ok: true,
     json: async () => ({ id: "order_fixture", amount: 48015, currency: "INR" }),
   }));
   const order = await gateway("/order", {
-    keyId: payment.keyId,
+    keyId: testId,
     amount: 48015,
   });
   globalThis.fetch = async (url, init) => {

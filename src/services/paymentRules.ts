@@ -1,4 +1,21 @@
 import { validAmount, validUpi } from "../types";
+export function vaultRequest(payee: string, label: string, amount?: number) {
+  if (
+    !validUpi(payee) ||
+    !label.trim() ||
+    (amount !== undefined && !validAmount(amount))
+  )
+    throw Error("Invalid vault request.");
+  return (
+    "upi://pay?pa=" +
+    encodeURIComponent(payee) +
+    "&pn=" +
+    encodeURIComponent(label) +
+    "&cu=INR" +
+    (amount === undefined ? "" : "&am=" + amount.toFixed(2)) +
+    "&tn=Kosh%20Vault"
+  );
+}
 export const cooldownMs = 90_000;
 export const secondsLeft = (deadline: number, now: number) =>
   deadline > 0 ? Math.max(0, Math.ceil((deadline - now) / 1000)) : 90;

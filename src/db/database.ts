@@ -15,12 +15,7 @@ import {
   trainFromUserFeedback,
 } from "../ml/adaptiveSplitter";
 import { parseBankSms } from "../services/smsParser";
-import {
-  defaultKey,
-  validKey,
-  validPaymentId,
-  VaultPayment,
-} from "../services/razorpayService";
+import { validPaymentId, VaultPayment } from "../services/razorpayService";
 import { categories } from "../services/merchantQr";
 type DB = SQLite.SQLiteDatabase;
 export const uid = () => Date.now() + "-" + Math.random().toString(36).slice(2);
@@ -106,7 +101,6 @@ export async function initialize(db: DB, demo: boolean) {
  CREATE TABLE IF NOT EXISTS transfer_queue(id TEXT PRIMARY KEY,credit_amount REAL,recommended_lock REAL,final_lock REAL,status TEXT CHECK(status IN ('QUEUED_OFFLINE','AWAITING_UPI','COMPLETED','DISMISSED')),created_at INTEGER,kind TEXT,payee TEXT,launched INTEGER DEFAULT 0,reason TEXT,confidence REAL,trained INTEGER DEFAULT 0);
  INSERT OR IGNORE INTO ml_weights(id) VALUES(1);`);
     for (const [table, column] of [
-      ["user_config", "razorpay_key_id"],
       ["transactions", "razorpay_payment_id"],
       ["transactions", "spend_category"],
     ]) {
@@ -140,6 +134,8 @@ export async function initialize(db: DB, demo: boolean) {
     const columns = await db.getAllAsync<{ name: string }>(
       "PRAGMA table_info(user_config)",
     );
+    if (columns.some((c) => c.name === "razorpay_key_id"))
+      await db.execAsync("ALTER TABLE user_config DROP COLUMN razorpay_key_id");
     if (!columns.some((c) => c.name === "monthly_essentials"))
       await db.execAsync(
         "ALTER TABLE user_config ADD COLUMN monthly_essentials REAL NOT NULL DEFAULT 0",
@@ -172,7 +168,6 @@ export async function initialize(db: DB, demo: boolean) {
 }
 export async function read(db: DB) {
   const config = (await db.getFirstAsync<Config>("SELECT * FROM user_config"))!;
-  config.razorpay_key_id ??= defaultKey;
   const weights = (await db.getFirstAsync<Weights>(
     "SELECT * FROM ml_weights",
   ))!;
@@ -188,11 +183,6 @@ export async function read(db: DB) {
   return { config, weights, rows, queue, balance: { ...balance } };
 }
 export type Data = Awaited<ReturnType<typeof read>>;
-export async function saveTestKey(db: DB, id: string) {
-  if (id && !validKey(id))
-    throw Error("Use only a Razorpay test Key ID beginning with rzp_test_.");
-  await db.runAsync("UPDATE user_config SET razorpay_key_id=? WHERE id=1", id);
-}
 export async function debitVault(
   db: DB,
   p: VaultPayment,
@@ -209,10 +199,7 @@ export async function debitVault(
     queue.some((q) => q.launched)
   )
     throw Error("Check vault balance and unresolved payments.");
-  if (
-    receipt &&
-    (!receipt.verified || !validKey(p.keyId) || !validPaymentId(receipt.id))
-  )
+  if (receipt && (!receipt.verified || !validPaymentId(receipt.id)))
     throw Error("Invalid test reference.");
   const id = receipt ? "razorpay:" + receipt.id : "sandbox:" + uid();
   await db.runAsync(
@@ -263,7 +250,6 @@ export async function saveConfig(db: DB, c: Config, a: number, b: number) {
     (old.bankA_upi_id !== c.bankA_upi_id || old.bankB_upi_id !== c.bankB_upi_id)
   )
     throw Error("Resolve pending transfers before changing UPI IDs.");
-  await saveTestKey(db, c.razorpay_key_id.trim());
   if (!old.onboarding_complete) {
     if (a)
       await record(
@@ -330,6 +316,44 @@ async function enqueue(
     reason,
     score,
   );
+}
+export async function beginFunding(
+  db: DB,
+  id: string,
+  amount: number,
+  payee: string,
+  note: string,
+  log: boolean,
+  sandbox: boolean,
+) {
+  const { config: c, balance, queue } = await read(db);
+  if (
+    !c.onboarding_complete ||
+    !validUpi(payee) ||
+    payee !== c.bankB_upi_id ||
+    !validAmount(amount) ||
+    amount > balance.A ||
+    queue.some((q) => q.launched)
+  )
+    throw Error("Check Bank A funds, Vault UPI ID and pending transfers.");
+  const description = log
+    ? c.bankA_label +
+      " → " +
+      c.bankB_label +
+      " · " +
+      (note.trim() || "Manual Vault Transfer")
+    : "";
+  await enqueue(
+    db,
+    id,
+    sandbox ? "SANDBOX_TRANSFER" : "MANUAL",
+    amount,
+    payee,
+    true,
+    amount,
+    description,
+  );
+  await db.runAsync("UPDATE transfer_queue SET launched=1 WHERE id=?", id);
 }
 export async function topUpVault(
   db: DB,
@@ -501,6 +525,44 @@ export async function resolveItem(
   const state = await read(db);
   const q = state.queue.find((x) => x.id === id);
   if (!q || (paid && !q.launched)) throw Error("Payment no longer active.");
+  if (q.kind === "MANUAL" || q.kind === "SANDBOX_TRANSFER") {
+    // Called inside a single treasury transaction. Only the Bank B credit is
+    // shown in the ledger, so apply the matching Bank A debit explicitly.
+    if (paid) {
+      if (
+        !validAmount(q.final_lock) ||
+        q.final_lock > state.balance.A ||
+        q.payee !== state.config.bankB_upi_id
+      )
+        throw Error(
+          "Check Bank A funds and the Vault destination before confirming.",
+        );
+      const paise = Math.round(q.final_lock * 100);
+      await db.runAsync(
+        "UPDATE balances SET paise=paise-? WHERE account='A'",
+        paise,
+      );
+      if (q.reason)
+        await record(
+          db,
+          id,
+          "B",
+          "CREDIT",
+          q.final_lock,
+          q.reason,
+          "VAULT_TRANSFER",
+          Date.now(),
+          q.kind === "MANUAL" ? "payment" : "sandbox",
+        );
+      else
+        await db.runAsync(
+          "UPDATE balances SET paise=paise+? WHERE account='B'",
+          paise,
+        );
+    }
+    await db.runAsync("DELETE FROM transfer_queue WHERE id=?", id);
+    return;
+  }
   const internal = q.kind === "LOCK" || q.kind === "DRIP";
   if (!paid && !retry && q.kind === "LOCK" && !q.launched) {
     const w = trainFromUserFeedback(

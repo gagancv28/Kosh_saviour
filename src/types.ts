@@ -20,7 +20,6 @@ export type Tx = {
 };
 export type Config = {
   monthly_essentials: number;
-  razorpay_key_id: string;
   bankA_label: string;
   bankA_upi_id: string;
   bankB_label: string;
@@ -45,7 +44,8 @@ export type Item = {
   final_lock: number;
   status: "QUEUED_OFFLINE" | "AWAITING_UPI" | "COMPLETED" | "DISMISSED";
   created_at: number;
-  kind: "LOCK" | "DRIP" | "ESSENTIAL" | "IMPULSE";
+  kind:
+    "MANUAL" | "SANDBOX_TRANSFER" | "LOCK" | "DRIP" | "ESSENTIAL" | "IMPULSE";
   payee: string;
   launched: number;
   reason: string;

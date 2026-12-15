@@ -174,18 +174,11 @@ export function Rules({ m }: { m: Treasury }) {
         {field("Bank B · savings account", "bankB_label")}
         {field("Bank B UPI ID", "bankB_upi_id")}
         <Field
-          label="Razorpay Test Key ID"
-          placeholder="rzp_test_..."
-          value={c.razorpay_key_id}
-          onChangeText={(x) => set({ ...c, razorpay_key_id: x.trim() })}
-        />
-        <Field
           label="Baseline monthly essentials (₹)"
           keyboardType="decimal-pad"
           value={baseline}
           onChangeText={changeBaseline}
         />
-        <Hint>Client-side Test Key ID only — never enter Key Secret</Hint>
         <Hint>
           {m.demo
             ? "Changes here only affect the sample accounts."

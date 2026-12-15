@@ -19,6 +19,8 @@ import {
   scheduleDrip,
 } from "./services/offlineSyncManager";
 import { triggerVaultTransfer } from "./services/upiService";
+import * as Linking from "expo-linking";
+import { vaultRequest } from "./services/paymentRules";
 const alerts = NativeModules.BankAlerts;
 type Work = (d: SQLiteDatabase) => Promise<unknown>;
 export function useTreasury() {
@@ -327,6 +329,41 @@ export function useTreasury() {
       setBusy(false);
     }
   }
+  async function fundVault(amount: number, note: string, log: boolean) {
+    if (!data || lock.current || switching.current || demo !== profile.current)
+      return;
+    const c = data.config;
+    const sandbox =
+      demo ||
+      !net.current ||
+      (Platform.OS === "web" &&
+        !/Android|iPhone|iPad/i.test(navigator.userAgent));
+    const id = db.uid();
+    lock.current = true;
+    setBusy(true);
+    try {
+      if (
+        !(await dispatch((d) =>
+          db.beginFunding(d, id, amount, c.bankB_upi_id, note, log, sandbox),
+        )) ||
+        sandbox
+      )
+        return;
+      const url = vaultRequest(c.bankB_upi_id, c.bankB_label, amount);
+      try {
+        if (Platform.OS === "web") window.location.href = url;
+        else await Linking.openURL(url);
+      } catch {
+        await dispatch(async (d) => {
+          await db.resolveItem(d, id, false);
+          await db.beginFunding(d, id, amount, c.bankB_upi_id, note, log, true);
+        });
+      }
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
   async function pay(id: string, n: number) {
     if (lock.current || switching.current || demo !== profile.current) return;
     if (!net.current) {
@@ -390,9 +427,9 @@ export function useTreasury() {
     pay,
     checkout,
     payVault,
-    saveKey: (key: string) => dispatch((d) => db.saveTestKey(d, key)),
-    topUp: (amount: number, note: string, log: boolean) =>
-      dispatch((d) => db.topUpVault(d, amount, note, log)),
+    fundVault,
+    receiveVault: (amount: number, note: string) =>
+      dispatch((d) => db.topUpVault(d, amount, note)),
     confirm,
   };
 }

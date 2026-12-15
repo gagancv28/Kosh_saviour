@@ -23,7 +23,6 @@ const fixture = {
   bankB_upi_id: "second@example",
   monthly_essentials: 3000,
   drip_amount: 250,
-  razorpay_key_id: "rzp_test_abcdefgh123456",
 };
 async function setup(db: SQLiteDatabase, a = 0, b = 0) {
   const { config } = await store.read(db);
@@ -31,6 +30,62 @@ async function setup(db: SQLiteDatabase, a = 0, b = 0) {
     store.saveConfig(db, { ...config, ...fixture }, a, b),
   );
 }
+test("manual funding requires confirmation, survives reload and never trains the model", async () => {
+  let db = await ledger("self-transfer");
+  await setup(db, 500, 10);
+  const before = await store.read(db);
+  const begin = (id: string, n: number, log = true, sandbox = false) =>
+    db.withTransactionAsync(() =>
+      store.beginFunding(db, id, n, fixture.bankB_upi_id, "June", log, sandbox),
+    );
+  const finish = (id: string, paid: boolean) =>
+    db.withTransactionAsync(() => store.resolveItem(db, id, paid));
+  for (const invalid of [0, -1, 500.01, NaN, 0.001])
+    await assert.rejects(begin("invalid", invalid));
+  await begin("cancel", 50);
+  await finish("cancel", false);
+  assert.deepEqual(await store.read(db), before);
+  await begin("transfer", 100.15);
+  await assert.rejects(begin("overlap", 5));
+  await db.closeAsync();
+  db = await ledger("self-transfer");
+  const pending = await store.read(db);
+  assert.deepEqual(pending.balance, before.balance);
+  assert.deepEqual(pending.rows, before.rows);
+  assert.equal(pending.queue[0].payee, fixture.bankB_upi_id);
+  await finish("transfer", true);
+  await assert.rejects(finish("transfer", true));
+  const paid = await store.read(db);
+  assert.deepEqual(paid.balance, { A: 399.85, B: 110.15 });
+  assert.equal(paid.rows.length, before.rows.length + 1);
+  assert.equal(paid.rows[0].category, "VAULT_TRANSFER");
+  assert.equal(paid.rows[0].merchant, "First → Second · June");
+  assert.ok(vaultFraction(paid.balance) > vaultFraction(before.balance));
+  await begin("private", 399.85, false, true);
+  await finish("private", true);
+  await db.closeAsync();
+  db = await ledger("self-transfer");
+  const after = await store.read(db);
+  assert.deepEqual(after.balance, { A: 0, B: 510 });
+  assert.deepEqual(after.rows, paid.rows);
+  assert.deepEqual(after.weights, before.weights);
+  assert.deepEqual(after.queue, []);
+  await db.closeAsync();
+});
+test("legacy checkout configuration is removed without changing accounts", async () => {
+  let db = await ledger("remove-key");
+  await setup(db, 125, 207);
+  const before = await store.read(db);
+  await db.withTransactionAsync(() =>
+    db.execAsync(
+      "ALTER TABLE user_config ADD COLUMN razorpay_key_id TEXT; UPDATE user_config SET razorpay_key_id='obsolete';",
+    ),
+  );
+  await db.closeAsync();
+  db = await ledger("remove-key");
+  assert.deepEqual(await store.read(db), before);
+  await db.closeAsync();
+});
 test("Vault deposits persist with optional ledger entries and no credit splits", async () => {
   let db = await ledger("deposits");
   await setup(db, 1500, 81.12);
@@ -128,7 +183,7 @@ test("web SQLite persists a trained offline split and balances across cold resta
   await db.closeAsync();
   db = await ledger("primary");
   const saved = await store.read(db);
-  assert.equal(saved.config.razorpay_key_id, fixture.razorpay_key_id);
+  assert.ok(!("razorpay_key_id" in saved.config));
   assert.equal(saved.config.monthly_essentials, 3000);
   assert.deepEqual(saved.balance, { A: 7000.25, B: 0 });
   assert.equal(saved.weights.samples_learned, 1);
@@ -149,7 +204,7 @@ test("web SQLite persists a trained offline split and balances across cold resta
   assert.equal(realizedSaveRatio(paid.rows), 2100.15 / 7300.25);
   assert.equal(paid.queue.length, 0);
   const json = await store.exportLedger(db);
-  assert.equal(json.includes(fixture.razorpay_key_id), false);
+  assert.equal(json.includes("razorpay_key_id"), false);
   assert.equal(JSON.parse(json).transfers[0].status, "COMPLETED");
   await store.wipe(db);
   await db.closeAsync();
@@ -213,7 +268,11 @@ test("monthly floor, insufficient funds, due drip and isolated demo ledger", asy
 });
 test("stateless Razorpay verification checks the amount even across function instances", async () => {
   const { createGateway } = require("../preview/razorpay.cjs");
-  const key = fixture.razorpay_key_id;
+  const key = [
+    "rzp",
+    "test",
+    require("node:crypto").randomBytes(8).toString("hex"),
+  ].join("_");
   const gateway = () =>
     createGateway(
       key,
