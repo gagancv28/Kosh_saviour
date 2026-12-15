@@ -24,6 +24,12 @@ Open [the standalone build](http://localhost:4175). Restart the server after reb
 4. In **Drip & Rules**, save changes to account details and the allowance. Drips fall due at 8 AM local time daily or on Mondays. The app queues one release when it next runs or resumes. Missed intervals do not accumulate. The release button requires a due item, available funds and connectivity. Resolve a pending release before changing its schedule.
 5. **Load Sample Demo Data** in setup or **Drip & Rules → Data Management** opens a separate sample database. Return to your own accounts from Data Management. A sample QR fills a form only.
 
+### Scan a merchant QR
+
+Open **Vault UPI → Scan QR**. Keep all four corners inside the guide. Use zoom for a small code, or try Flash if the camera supports it. Browser camera access needs HTTPS or localhost. **Upload QR Image** and the two sample merchants work without camera permission. Kosh decodes images locally. Check the payee, amount and category before approving a payment.
+
+Rebuild existing native development clients after installing the new Expo modules. For a device check, try a dim printed code, an inverted phone screenshot and a non-payment QR. The first two should fill the form once each. The last should leave the scanner open. With app lock enabled, also test returning from the Android photo picker and unlocking Kosh.
+
 ## Storage and privacy
 
 - Android and iOS use Expo SQLite with WAL. Balance updates are part of the same transaction as the ledger posting and use integer paise.

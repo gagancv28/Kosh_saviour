@@ -22,6 +22,9 @@ import { triggerVaultTransfer } from "./services/upiService";
 const alerts = NativeModules.BankAlerts;
 type Work = (d: SQLiteDatabase) => Promise<unknown>;
 export function useTreasury() {
+  // The Android photo picker can background Kosh and unmount the locked form.
+  // Keep only the picker URI in memory until the Vault tab resumes.
+  const [qrImage, setQrImage] = useState("");
   const [locked, setLocked] = useState(false),
     [appLock, setAppLock] = useState(false),
     [savingLock, setSavingLock] = useState(false);
@@ -58,6 +61,7 @@ export function useTreasury() {
     set(await db.read(d));
   }
   async function load(sample: boolean) {
+    setQrImage("");
     const next = stores.current.get(sample) ?? (await db.openStore(sample));
     stores.current.set(sample, next);
     await next.withTransactionAsync(() => db.sync(next, net.current));
@@ -349,6 +353,8 @@ export function useTreasury() {
     dispatch((d) => db.prepare(d, id, n, undefined, false));
   return {
     appLock,
+    qrImage,
+    setQrImage,
     locked,
     unlock,
     toggleLock,

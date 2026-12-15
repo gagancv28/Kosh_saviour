@@ -28,6 +28,9 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
   const pending = useRef(false),
     mounted = useRef(true);
   useEffect(() => {
+    if (m.qrImage) showScanner(true);
+  }, [m.qrImage]);
+  useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -182,10 +185,16 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
           the scanned UPI ID.
         </Hint>
       </View>
-      {scanner && (
+      {(scanner || !!m.qrImage) && (
         <MerchantScanner
-          close={() => showScanner(false)}
+          imageUri={m.qrImage}
+          setImageUri={m.setQrImage}
+          close={() => {
+            m.setQrImage("");
+            showScanner(false);
+          }}
           scan={(q) => {
+            m.setQrImage("");
             p(q.payee);
             v(q.amount);
             setName(q.name);

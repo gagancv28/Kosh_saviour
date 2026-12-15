@@ -17,6 +17,14 @@
       "expo-sqlite",
       "expo-notifications",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Choose a UPI QR image to scan on this device.",
+          "cameraPermission": "Scan a merchant UPI QR code in Kosh.",
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-camera",
         {
           "cameraPermission": "Scan a merchant UPI QR code in Kosh.",
