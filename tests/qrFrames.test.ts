@@ -82,6 +82,7 @@ test("dim low-resolution pharmacy QR fills essential merchant fields", () => {
   assert.deepEqual(parseMerchantQr(raw!), {
     payee: "apollo.meds@icici",
     name: "Apollo Pharmacy",
+    mc: "5912",
     amount: "480",
     index: 0,
   });
@@ -91,6 +92,7 @@ test("inverted and blurred delivery QR fills non-essential merchant fields", () 
   assert.deepEqual(parseMerchantQr(raw!), {
     payee: "swiggy@axisbank",
     name: "Swiggy Late Night",
+    mc: "5812",
     amount: "340",
     index: 3,
   });

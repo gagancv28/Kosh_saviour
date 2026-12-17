@@ -5,15 +5,37 @@ export const apps = [
   {
     name: "Google Pay",
     scheme: "tez://upi/pay",
+    home: "gpay",
     pkg: "com.google.android.apps.nbu.paisa.user",
   },
-  { name: "PhonePe", scheme: "phonepe://pay", pkg: "com.phonepe.app" },
-  { name: "Paytm", scheme: "paytmmp://upi/pay", pkg: "net.one97.paytm" },
-  { name: "BHIM", scheme: "", pkg: "in.org.npci.upiapp" },
-  { name: "CRED", scheme: "", pkg: "com.dreamplug.androidapp" },
-  { name: "Amazon Pay", scheme: "", pkg: "in.amazon.mShop.android.shopping" },
+  {
+    name: "PhonePe",
+    scheme: "phonepe://pay",
+    home: "phonepe",
+    pkg: "com.phonepe.app",
+  },
+  {
+    name: "Paytm",
+    scheme: "paytmmp://upi/pay",
+    home: "paytmmp",
+    pkg: "net.one97.paytm",
+  },
+  { name: "BHIM", scheme: "", home: "bhim", pkg: "in.org.npci.upiapp" },
+  {
+    name: "CRED",
+    scheme: "",
+    home: "credpay",
+    pkg: "com.dreamplug.androidapp",
+  },
+  {
+    name: "Amazon Pay",
+    scheme: "",
+    home: "amazonpay",
+    pkg: "in.amazon.mShop.android.shopping",
+  },
 ] as const;
-export type AppName = (typeof apps)[number]["name"] | "Any UPI App" | "Manual";
+export type NamedApp = (typeof apps)[number]["name"];
+export type AppName = NamedApp | "Any UPI App" | "Manual";
 export type Payment = {
   id: string;
   flowType: "VAULT_TRANSFER" | "CREDIT_LOCK" | "VAULT_SPEND" | "DRIP";
@@ -28,6 +50,12 @@ export type Payment = {
 };
 export type PendingPayment = Payment & { selectedApp: AppName };
 
+export function isMerchantQr(p: Payment) {
+  return (
+    p.flowType === "VAULT_SPEND" && !!p.rawQr && !!parseMerchantQr(p.rawQr).mc
+  );
+}
+
 export function paymentQuery(p: Payment) {
   if (!validUpi(p.payeeUpiId) || !validAmount(p.amount))
     throw Error("Check amount and UPI ID.");
@@ -39,39 +67,21 @@ export function paymentQuery(p: Payment) {
       encodeURIComponent(p.payeeName) +
       "&am=" +
       p.amount.toFixed(2) +
-      "&cu=INR&tn=" +
-      encodeURIComponent(
-        p.flowType === "VAULT_SPEND"
-          ? "Kosh Payment"
-          : p.flowType === "DRIP"
-            ? "Kosh Drip"
-            : "Kosh Vault",
-      )
+      "&cu=INR"
     );
   const qr = parseMerchantQr(p.rawQr);
   if (qr.payee !== p.payeeUpiId || p.flowType !== "VAULT_SPEND")
     throw Error("QR destination changed.");
   // Preserve order, escaping and signatures. Re-serializing can invalidate a signed QR.
-  let hasAmount = false,
-    hasCurrency = false;
-  const fields = p.rawQr
-    .slice(10)
-    .split("&")
-    .map((pair) => {
-      const key = decodeURIComponent(pair.split("=")[0]).trim().toLowerCase();
-      if (key === "am") {
-        hasAmount = true;
-        if (Number(qr.amount) !== p.amount) return "am=" + p.amount.toFixed(2);
-      }
-      if (key === "cu") {
-        hasCurrency = true;
-        if (pair.slice(pair.indexOf("=") + 1) !== "INR") return "cu=INR";
-      }
-      return pair;
-    });
-  if (!hasAmount) fields.push("am=" + p.amount.toFixed(2));
-  if (!hasCurrency) fields.push("cu=INR");
-  return fields.join("&");
+  const query = p.rawQr.slice(10);
+  if (Number(qr.amount) === p.amount) return query;
+  const amount = p.amount.toFixed(2);
+  if (!qr.amount)
+    return query + (query.endsWith("&") ? "" : "&") + "am=" + amount;
+  return query.replace(
+    /(^|&)(am=)[^&]*/i,
+    (_, start, key) => start + key + amount,
+  );
 }
 export function appUri(p: Payment, name: AppName, androidWeb = false) {
   const query = paymentQuery(p);
@@ -84,6 +94,33 @@ export function appUri(p: Payment, name: AppName, androidWeb = false) {
       "intent://pay?" + query + "#Intent;scheme=upi;package=" + app.pkg + ";end"
     );
   return "upi://pay?" + query;
+}
+// A personal handoff only identifies the app. Never send recipient or payment fields.
+export function appHomeUri(name: NamedApp, androidWeb = false) {
+  const app = apps.find((a) => a.name === name)!;
+  if (!androidWeb) return app.home + "://";
+  const scheme = app.name === "Google Pay" ? "tez" : app.home;
+  return "intent://#Intent;scheme=" + scheme + ";package=" + app.pkg + ";end";
+}
+export async function openAppHome(name: NamedApp) {
+  const { Platform, NativeModules } =
+    require("react-native") as typeof import("react-native");
+  const app = apps.find((a) => a.name === name)!;
+  if (Platform.OS === "android" && NativeModules.UpiLauncher?.openHome) {
+    await NativeModules.UpiLauncher.openHome(app.pkg);
+  } else if (Platform.OS === "web") {
+    const android = /Android/i.test(navigator.userAgent);
+    if (!android && !/iPhone|iPad|iPod/i.test(navigator.userAgent))
+      throw Error("Open the app on your phone.");
+    window.location.assign(appHomeUri(name, android));
+  } else {
+    const Linking = require("expo-linking") as typeof import("expo-linking");
+    await Linking.openURL(
+      Platform.OS === "android" && name === "Google Pay"
+        ? "tez://"
+        : appHomeUri(name),
+    );
+  }
 }
 export async function launchUpi(p: PendingPayment) {
   const { Platform, NativeModules } =
@@ -118,8 +155,12 @@ export async function copyText(value: string) {
     return navigator.clipboard.writeText(value);
   throw Error("Select the text above to copy it.");
 }
-export async function copyAndOpenHint(p: Payment) {
+export async function copyAndOpenHint(p: Payment, app?: NamedApp) {
   await copyText(p.payeeUpiId);
+  if (app)
+    return (
+      "UPI ID copied · Paste inside " + app + " to pay " + rupees(p.amount)
+    );
   return (
     "Copied · Pay " +
     rupees(p.amount) +

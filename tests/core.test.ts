@@ -188,12 +188,14 @@ test("sample QRs fill decoded names, amounts and gates", () => {
   assert.deepEqual(parseMerchantQr(samples[0][1]), {
     payee: "apollo.meds@icici",
     name: "Apollo Pharmacy",
+    mc: "5912",
     amount: "480",
     index: 0,
   });
   assert.deepEqual(parseMerchantQr(samples[1][1]), {
     payee: "swiggy@axisbank",
     name: "Swiggy Late Night",
+    mc: "5812",
     amount: "340",
     index: 3,
   });

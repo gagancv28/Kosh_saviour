@@ -37,6 +37,18 @@ class BankAlerts(val ctx:ReactApplicationContext):ReactContextBaseJavaModule(ctx
 }
 class UpiLauncher(private val ctx: ReactApplicationContext): ReactContextBaseJavaModule(ctx) {
  override fun getName() = "UpiLauncher"
+ @ReactMethod fun openHome(pkg: String, promise: Promise) {
+  try {
+   require(pkg in setOf("com.google.android.apps.nbu.paisa.user", "com.phonepe.app", "net.one97.paytm",
+    "in.org.npci.upiapp", "com.dreamplug.androidapp", "in.amazon.mShop.android.shopping"))
+   val launch = ctx.packageManager.getLaunchIntentForPackage(pkg)
+    ?: throw android.content.ActivityNotFoundException()
+   ctx.startActivity(launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+   promise.resolve(null)
+  } catch (e: Exception) {
+   promise.reject("UPI_UNAVAILABLE","Open the selected app manually.",e)
+  }
+ }
  @ReactMethod fun open(uri: String, pkg: String, promise: Promise) {
   try {
    require(uri.startsWith("upi://pay?") && pkg in setOf("in.org.npci.upiapp","com.dreamplug.androidapp","in.amazon.mShop.android.shopping"))

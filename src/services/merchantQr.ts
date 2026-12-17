@@ -73,6 +73,7 @@ export function parseMerchantQr(raw: string) {
     payee,
     name,
     amount,
+    mc: fields.get("mc") || "",
     index: classify(payee, name, fields.get("mc")),
   };
 }

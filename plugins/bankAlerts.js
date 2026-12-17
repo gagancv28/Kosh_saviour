@@ -6,6 +6,20 @@ const fs = require("fs"),
   path = require("path");
 module.exports = (config) => {
   withAndroidManifest(config, (c) => {
+    const manifest = c.modResults.manifest;
+    const queries = (manifest.queries ??= [{}]);
+    const packages = ((queries[0] ??= {}).package ??= []);
+    for (const name of [
+      "com.google.android.apps.nbu.paisa.user",
+      "com.phonepe.app",
+      "net.one97.paytm",
+      "in.org.npci.upiapp",
+      "com.dreamplug.androidapp",
+      "in.amazon.mShop.android.shopping",
+    ]) {
+      if (!packages.some((p) => p.$["android:name"] === name))
+        packages.push({ $: { "android:name": name } });
+    }
     const app = c.modResults.manifest.application[0];
     app.$["android:allowBackup"] = "false";
     app.service = (app.service || []).filter(

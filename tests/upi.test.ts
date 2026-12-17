@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { paymentQuery, appUri, Payment } from "../src/services/upiService";
+import {
+  paymentQuery,
+  appUri,
+  Payment,
+  apps,
+  appHomeUri,
+  isMerchantQr,
+} from "../src/services/upiService";
 const query =
   "pa=clinic%40bank&pn=Town+Clinic&mc=5912&am=48.0&tr=T1&tn=Visit%201&mode=02&orgid=42&sign=ab%2Bcd%3D&cu=INR";
 const p: Payment = {
@@ -21,11 +28,50 @@ test("signed payment queries retain exact encoding, order and optional fields", 
   );
   assert.equal(
     paymentQuery({ ...p, rawQr: "upi://pay?pa=clinic@bank" }),
-    "pa=clinic@bank&am=48.00&cu=INR",
+    "pa=clinic@bank&am=48.00",
   );
   assert.throws(() => paymentQuery({ ...p, payeeUpiId: "different@bank" }));
   for (const suffix of ["&pa=another@bank", "&AM=999", "#Intent;end", "&am"])
     assert.throws(() => paymentQuery({ ...p, rawQr: p.rawQr + suffix }));
+});
+test("only a non-empty merchant code selects the direct QR flow", () => {
+  assert.equal(isMerchantQr(p), true);
+  assert.equal(
+    isMerchantQr({ ...p, rawQr: undefined, flowType: "VAULT_TRANSFER" }),
+    false,
+  );
+  for (const suffix of ["", "&mc=", "&mc=%20+", "&tn=mc%3D5912"]) {
+    assert.equal(
+      isMerchantQr({ ...p, rawQr: "upi://pay?pa=clinic@bank" + suffix }),
+      false,
+    );
+  }
+  assert.equal(
+    isMerchantQr({ ...p, rawQr: "upi://pay?pa=clinic@bank&MC=0000" }),
+    true,
+  );
+});
+test("amount edits leave scanned keys, optional currency and missing note untouched", () => {
+  const original = "pa=clinic%40bank&AM=48.00&cu=inr&mc=5912&sign=Ab%2B%3D";
+  const payment = { ...p, rawQr: "upi://pay?" + original };
+  assert.equal(paymentQuery(payment), original);
+  assert.equal(
+    paymentQuery({ ...payment, amount: 12.55 }),
+    original.replace("48.00", "12.55"),
+  );
+  assert.equal(appUri(payment, "PhonePe"), "phonepe://pay?" + original);
+});
+test("personal app home links contain no payment data", () => {
+  for (const app of apps) {
+    assert.equal(appHomeUri(app.name), app.home + "://");
+    const intent = appHomeUri(app.name, true);
+    assert.ok(intent.includes("package=" + app.pkg + ";"));
+    assert.doesNotMatch(intent, /\?|\/pay|\bam=|\btn=|\bpa=/);
+  }
+  assert.equal(
+    appHomeUri("PhonePe", true),
+    "intent://#Intent;scheme=phonepe;package=com.phonepe.app;end",
+  );
 });
 test("app schemes and Android package intents preserve the payment query", () => {
   assert.equal(appUri(p, "Google Pay"), "tez://upi/pay?" + query);

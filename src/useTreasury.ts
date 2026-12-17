@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { NativeModules, AppState, Platform } from "react-native";
-import { Payment, AppName, launchUpi } from "./services/upiService";
+import {
+  Payment,
+  AppName,
+  launchUpi,
+  copyAndOpenHint,
+  openAppHome,
+  isMerchantQr,
+} from "./services/upiService";
 import { openDatabaseAsync, SQLiteDatabase } from "expo-sqlite";
 import * as db from "./db/database";
 import { readPreferences, savePreference } from "./db/preferences";
@@ -24,6 +31,7 @@ export function useTreasury() {
   const requiresLock = useRef(false),
     prompting = useRef(false);
   const [chooser, choose] = useState<Payment>();
+  const [copyBanner, setCopyBanner] = useState("");
   const [notice, setNotice] = useState("");
   const [data, set] = useState<db.Data>(),
     [demo, setDemo] = useState(true),
@@ -298,22 +306,44 @@ export function useTreasury() {
     }
     setNotice("");
     setError("");
+    setCopyBanner("");
     choose({ ...details, id: db.uid(), createdAt: Date.now() });
   }
-  async function handoff(selectedApp: AppName) {
+  async function handoff(selectedApp: AppName, direct = false) {
     if (!chooser || lock.current) return;
     lock.current = true;
     setBusy(true);
     const p = { ...chooser, selectedApp };
+    setCopyBanner("");
+    setError("");
     try {
+      const home =
+        !direct &&
+        selectedApp !== "Manual" &&
+        selectedApp !== "Any UPI App" &&
+        !isMerchantQr(p)
+          ? selectedApp
+          : undefined;
+      if (home) {
+        // Clipboard writes need the original user gesture on mobile browsers.
+        try {
+          setCopyBanner(await copyAndOpenHint(p, home));
+        } catch {
+          setError(
+            "Copy unavailable. Select the UPI ID above and copy it manually.",
+          );
+          return;
+        }
+      }
       if (!(await dispatch((d) => db.stagePayment(d, p)))) return;
       choose(undefined);
-      if (selectedApp !== "Manual") await launchUpi(p);
+      if (home) await openAppHome(home);
+      else if (selectedApp !== "Manual") await launchUpi(p);
     } catch {
       setError(
         "Could not open " +
           selectedApp +
-          ". Try the default picker or copy the UPI ID and amount.",
+          ". Open it manually or try another UPI app.",
       );
     } finally {
       lock.current = false;
@@ -406,6 +436,7 @@ export function useTreasury() {
     resolve,
     pay,
     chooser,
+    copyBanner,
     choose,
     openChooser,
     handoff,

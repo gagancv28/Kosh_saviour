@@ -54,8 +54,9 @@ Opening balances do not count as earnings. The save ratio is net change in vault
 Kosh uses direct UPI intent handoffs. No payment gateway keys or payment server are required. Publish the web build over HTTPS. Native essential payments require device authentication. Web tries the platform passkey and falls back to in-app confirmation if unavailable or cancelled. Non-essential payments require a 90-second wait.
 
 - Check the source account, recipient and amount before authorizing in the payment app. Even with a sample ledger, external apps can move real money. Never pay a sample recipient.
-- Changing the amount can invalidate a QR signature. If a link is declined, copy the ID and exact amount. Choose **Pay manually and review** before switching apps.
+- A non-empty `mc` field selects one-tap merchant handoff. It does not prove the recipient's identity. Kosh preserves the scanned query and only fills or edits `am` when needed. Editing an amount can invalidate a QR signature.
+- For personal IDs, friend QRs without `mc`, and self-transfers, select the app and choose **Copy UPI ID & Open App**. Paste the ID and enter the displayed amount in that app. If it does not open automatically, open it manually. **Try direct UPI link anyway** sends the payment details instead.
 - Kosh stores one pending payment per ledger before launch and restores it after a restart. Check bank history before marking it paid or retrying. Kosh cannot independently verify settlement. Enter the optional 12-digit UTR to help prevent duplicate records.
-- Build a fresh Android APK to enable package-specific launches through the native module. Android manifest `<queries>` package declarations enable installed-app detection with PackageManager if added later. The chooser lists supported apps without probing installations. On iOS, use the default picker or manual copy for Android-only package targets. Browser support depends on installed apps and OS settings.
+- Build a fresh Android APK for app home launches. The config plugin adds six package declarations under `<queries>` so the native launcher can look up the selected app. The chooser lists supported apps without scanning installations. Browser and iOS launches depend on installed apps and OS settings.
 
 See [the audit report](AUDIT.md) for verification and outstanding device checks.

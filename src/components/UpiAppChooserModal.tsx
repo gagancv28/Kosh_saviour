@@ -9,7 +9,13 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { X } from "lucide-react-native";
-import { apps, copyAndOpenHint, copyText } from "../services/upiService";
+import {
+  apps,
+  copyAndOpenHint,
+  copyText,
+  isMerchantQr,
+  NamedApp,
+} from "../services/upiService";
 import { samples } from "../services/merchantQr";
 import { rupees } from "../types";
 import type { Treasury } from "../useTreasury";
@@ -29,6 +35,10 @@ import {
 export function UpiAppChooserModal({ m }: { m: Treasury }) {
   const { config: c, pending } = m.data;
   const p = m.chooser ?? pending!;
+  const merchant = isMerchantQr(p);
+  const [selected, select] = useState<NamedApp | undefined>(
+    () => apps.find((a) => a.name === c.last_upi_app)?.name,
+  );
   const [utr, setUtr] = useState(""),
     [feedback, setFeedback] = useState("");
   const scroll = useRef<ScrollView>(null);
@@ -93,12 +103,22 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
                 </Pressable>
               )}
             </View>
+            {!!m.copyBanner && (!m.chooser || m.busy) && (
+              <View style={[s.card, { borderColor: green }]}>
+                <T bold color={green} accessibilityLiveRegion="polite">
+                  {m.copyBanner}
+                </T>
+              </View>
+            )}
             {m.chooser ? (
               <>
                 <T bold size={25}>
                   Choose UPI App
                 </T>
                 <View style={[s.card, { borderColor: ink, gap: 5 }]}>
+                  <Label color={green}>
+                    {merchant ? "Merchant QR" : "Personal UPI ID"}
+                  </Label>
                   <T bold size={18}>
                     {p.payeeName}
                   </T>
@@ -125,6 +145,12 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
                     Check your UPI history first to avoid paying twice.
                   </T>
                 )}
+                {!merchant && (
+                  <Hint>
+                    Select an app. Paste the copied UPI ID and enter{" "}
+                    {rupees(p.amount)} there.
+                  </Hint>
+                )}
                 <View
                   style={{
                     flexDirection: "row",
@@ -135,17 +161,23 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
                 >
                   {apps.map((a) => {
                     const last = c.last_upi_app === a.name;
+                    const active = !merchant && selected === a.name;
                     return (
                       <Pressable
-                        accessibilityRole="button"
+                        accessibilityRole={merchant ? "button" : "radio"}
+                        accessibilityState={
+                          merchant ? undefined : { checked: active }
+                        }
                         key={a.name}
                         disabled={m.busy}
-                        onPress={() => m.handoff(a.name)}
+                        onPress={() =>
+                          merchant ? m.handoff(a.name) : select(a.name)
+                        }
                         style={({ pressed }) => ({
                           width: "48.5%",
                           backgroundColor: "white",
                           borderWidth: 1,
-                          borderColor: ink,
+                          borderColor: active ? green : ink,
                           minHeight: 65,
                           padding: 12,
                           gap: 3,
@@ -153,23 +185,46 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
                           opacity: pressed ? 0.65 : 1,
                         })}
                       >
-                        <T bold size={16}>
+                        <T bold size={16} color={active ? green : ink}>
                           {a.name}
                         </T>
+                        {active && <Label color={green}>Selected</Label>}
                         {last && <Label color={green}>LAST USED</Label>}
                       </Pressable>
                     );
                   })}
                 </View>
-                {c.last_upi_app === "Any UPI App" && (
+                {merchant && c.last_upi_app === "Any UPI App" && (
                   <Label color={green}>Last used · Default picker</Label>
                 )}
-                <Button
-                  primary
-                  busy={m.busy}
-                  title="Open Default UPI App Picker"
-                  onPress={() => m.handoff("Any UPI App")}
-                />
+                {merchant ? (
+                  <Button
+                    primary
+                    busy={m.busy}
+                    title="Open Default UPI App Picker"
+                    onPress={() => m.handoff("Any UPI App")}
+                  />
+                ) : (
+                  <>
+                    <Button
+                      primary
+                      busy={m.busy}
+                      disabled={!selected}
+                      title="Copy UPI ID & Open App"
+                      onPress={() => selected && m.handoff(selected)}
+                    />
+                    <Pressable
+                      accessibilityRole="link"
+                      disabled={m.busy}
+                      style={{ alignItems: "center", paddingVertical: 8 }}
+                      onPress={() => m.handoff(selected ?? "Any UPI App", true)}
+                    >
+                      <T size={13} style={{ textDecorationLine: "underline" }}>
+                        Try direct UPI link anyway
+                      </T>
+                    </Pressable>
+                  </>
+                )}
               </>
             ) : (
               pending && (
