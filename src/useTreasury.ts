@@ -1,27 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { NativeModules, AppState, Platform } from "react-native";
-import {
-  launchWeb,
-  canCheckout,
-  openRazorpayCheckout,
-  VaultPayment,
-  Host,
-} from "./services/razorpayService";
-import type { CheckoutState } from "./components/CheckoutHost";
+import { Payment, AppName, launchUpi } from "./services/upiService";
 import { openDatabaseAsync, SQLiteDatabase } from "expo-sqlite";
 import * as db from "./db/database";
 import { readPreferences, savePreference } from "./db/preferences";
 import * as LocalAuthentication from "expo-local-authentication";
 import { downloadLedger, clearLocalExtras } from "./services/files";
-import { Config, Entry, SyncCategory } from "./types";
+import { Config, Entry, SyncCategory, rupees } from "./types";
 import {
   subscribe,
   notifyCredit,
   scheduleDrip,
 } from "./services/offlineSyncManager";
-import { triggerVaultTransfer } from "./services/upiService";
-import * as Linking from "expo-linking";
-import { vaultRequest } from "./services/paymentRules";
 const alerts = NativeModules.BankAlerts;
 type Work = (d: SQLiteDatabase) => Promise<unknown>;
 export function useTreasury() {
@@ -33,7 +23,8 @@ export function useTreasury() {
     [savingLock, setSavingLock] = useState(false);
   const requiresLock = useRef(false),
     prompting = useRef(false);
-  const [checkout, setCheckout] = useState<CheckoutState>();
+  const [chooser, choose] = useState<Payment>();
+  const [notice, setNotice] = useState("");
   const [data, set] = useState<db.Data>(),
     [demo, setDemo] = useState(true),
     [online, setOnline] = useState(false),
@@ -65,6 +56,8 @@ export function useTreasury() {
   }
   async function load(sample: boolean) {
     setQrImage("");
+    choose(undefined);
+    setNotice("");
     const next = stores.current.get(sample) ?? (await db.openStore(sample));
     stores.current.set(sample, next);
     await next.withTransactionAsync(() => db.sync(next, net.current));
@@ -175,9 +168,22 @@ export function useTreasury() {
     const sub = AppState.addEventListener("change", (v) => {
       if (Platform.OS !== "web" && v === "background" && !prompting.current)
         lockNow();
-      if (v === "active") poll();
+      if (v === "active") {
+        poll();
+        refreshPayment();
+      }
     });
+    function refreshPayment() {
+      if (ref.current)
+        void run(async () => {
+          set(await db.read(ref.current!));
+        }).catch(() => {});
+    }
+    if (Platform.OS === "web")
+      document.addEventListener("visibilitychange", refreshPayment);
     return () => {
+      if (Platform.OS === "web")
+        document.removeEventListener("visibilitychange", refreshPayment);
       off();
       clearInterval(tick);
       sub.remove();
@@ -278,173 +284,87 @@ export function useTreasury() {
   }
   const resolve = (id: string, paid: boolean, retry = false) =>
     dispatch((d) => db.resolveItem(d, id, paid, retry));
-  const nativeHost: Host = (options) =>
-    new Promise((resolve, reject) => {
-      let closed = false;
-      setCheckout({
-        options,
-        finish: (result) => {
-          if (closed) return;
-          closed = true;
-          setCheckout(undefined);
-          if (result === "error") reject(Error("Checkout failed."));
-          else resolve(result);
-        },
-      });
-    });
-  async function payVault(p: VaultPayment, sandbox: boolean) {
-    if (
-      lock.current ||
-      switching.current ||
-      demo !== profile.current ||
-      !data ||
-      data.queue.some((q) => q.launched)
-    )
-      throw Error("Resolve pending payments first.");
-    if (!sandbox && !net.current) throw Error("Offline.");
-    lock.current = true;
-    setBusy(true);
-    try {
-      const receipt = sandbox
-        ? null
-        : await openRazorpayCheckout(
-            p,
-            Platform.OS === "web" ? launchWeb : nativeHost,
-          );
-      if (!sandbox && !receipt) return null;
-      if (sandbox && !demo)
-        return {
-          id: "",
-          merchant: p.merchantName || p.merchantUpiId,
-          amount: p.amountInRupees,
-        };
-      if (!(await dispatch((d) => db.debitVault(d, p, receipt))))
-        throw Error("Ledger update failed.");
-      return {
-        id: receipt?.id || "",
-        merchant: p.merchantName || p.merchantUpiId,
-        amount: p.amountInRupees,
-      };
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
-  }
-  async function webTransfer(amount: number, note: string, splitId?: string) {
-    if (!data || lock.current || switching.current || demo !== profile.current)
-      return;
-    const { config: c, balance, queue } = data;
-    if (!canCheckout(net.current, amount)) {
-      setError(
-        !net.current
-          ? "Connect to the internet to open test checkout."
-          : amount < 1
-            ? "Test checkout requires at least ₹1."
-            : "Razorpay test checkout is unavailable in this build.",
-      );
+  function openChooser(details: Omit<Payment, "id" | "createdAt">) {
+    if (!data || lock.current || switching.current) return;
+    if (data.pending || data.queue.some((q) => q.launched)) {
+      setError("Review your pending payment first.");
       return;
     }
-    if (amount > balance.A || queue.some((q) => q.launched)) {
-      setError("Check Bank A funds and pending transfers.");
+    const fromVault =
+      details.flowType === "VAULT_SPEND" || details.flowType === "DRIP";
+    if (details.amount > (fromVault ? data.balance.B : data.balance.A)) {
+      setError("Insufficient balance.");
       return;
     }
-    lock.current = true;
-    setBusy(true);
+    setNotice("");
     setError("");
+    choose({ ...details, id: db.uid(), createdAt: Date.now() });
+  }
+  async function handoff(selectedApp: AppName) {
+    if (!chooser || lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    const p = { ...chooser, selectedApp };
     try {
-      const receipt = await openRazorpayCheckout(
-        {
-          amountInRupees: amount,
-          bankALabel: c.bankA_label,
-          bankBLabel: c.bankB_label,
-          bankBUpiId: c.bankB_upi_id,
-        },
-        launchWeb,
+      if (!(await dispatch((d) => db.stagePayment(d, p)))) return;
+      choose(undefined);
+      if (selectedApp !== "Manual") await launchUpi(p);
+    } catch {
+      setError(
+        "Could not open " +
+          selectedApp +
+          ". Try the default picker or copy the UPI ID and amount.",
       );
-      if (!receipt) {
-        setError("Checkout closed. No transfer recorded.");
-        return;
-      }
-      const saved = await dispatch((d) =>
-        db.completeTestTransfer(
-          d,
-          amount,
-          c.bankB_upi_id,
-          receipt.id,
-          note,
-          splitId,
-        ),
-      );
-      if (!saved)
-        setError(
-          "Could not record test payment " +
-            receipt.id +
-            ". Check the ledger before retrying.",
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  async function finishPayment(paid: boolean, utr: string) {
+    const pending = data?.pending;
+    if (!pending || lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    try {
+      if (await dispatch((d) => db.finishPayment(d, pending.id, paid, utr))) {
+        choose(undefined);
+        setNotice(
+          paid
+            ? "Payment recorded · " +
+                rupees(pending.amount) +
+                " · Balance updated"
+            : "Payment cancelled · Balances unchanged",
         );
-    } catch {
-      setError("Test checkout did not complete. No transfer recorded.");
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
-  }
-  async function fundVault(amount: number, note: string, log: boolean) {
-    if (Platform.OS === "web") return webTransfer(amount, note);
-    if (!data || lock.current || switching.current || demo !== profile.current)
-      return;
-    const c = data.config;
-    const sandbox = demo || !net.current;
-    const id = db.uid();
-    lock.current = true;
-    setBusy(true);
-    try {
-      if (
-        !(await dispatch((d) =>
-          db.beginFunding(d, id, amount, c.bankB_upi_id, note, log, sandbox),
-        )) ||
-        sandbox
-      )
-        return;
-      const url = vaultRequest(c.bankB_upi_id, c.bankB_label, amount);
-      try {
-        await Linking.openURL(url);
-      } catch {
-        await dispatch(async (d) => {
-          await db.resolveItem(d, id, false);
-          await db.beginFunding(d, id, amount, c.bankB_upi_id, note, log, true);
-        });
+        go(0);
       }
     } finally {
       lock.current = false;
       setBusy(false);
     }
   }
-  async function pay(id: string, n: number) {
-    if (lock.current || switching.current || demo !== profile.current) return;
-    if (
-      Platform.OS === "web" &&
-      data?.queue.some((q) => q.id === id && q.kind === "LOCK")
-    )
-      return webTransfer(n, "", id);
-    if (!net.current) {
-      setError("Connect to the internet before paying.");
-      return;
-    }
-    lock.current = true;
-    setBusy(true);
-    try {
-      const q = data!.queue.find((x) => x.id === id);
-      if (!q || !(await dispatch((d) => db.prepare(d, id, n)))) return;
-      go(0);
-      const outcome = await triggerVaultTransfer(q!.payee, n, demo, q!.kind);
-      if (outcome !== "opened")
-        await resolve(id, demo && outcome === "sandbox", true);
-    } catch {
-      setError("Check your UPI history before resolving this payment.");
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
+  function fundVault(amount: number, note: string) {
+    if (!data) return;
+    openChooser({
+      flowType: "VAULT_TRANSFER",
+      amount,
+      note,
+      payeeName: data.config.bankB_label,
+      payeeUpiId: data.config.bankB_upi_id,
+      category: "VAULT_TRANSFER",
+    });
+  }
+  function pay(id: string, amount: number) {
+    const q = data?.queue.find((x) => x.id === id);
+    if (!q || !data || !["LOCK", "DRIP"].includes(q.kind)) return;
+    openChooser({
+      flowType: q.kind === "LOCK" ? "CREDIT_LOCK" : "DRIP",
+      amount,
+      queueId: id,
+      payeeName:
+        q.kind === "LOCK" ? data.config.bankB_label : data.config.bankA_label,
+      payeeUpiId: q.payee,
+      category: "VAULT_TRANSFER",
+    });
   }
   const confirm = (id: string, n: number) =>
     dispatch((d) => db.prepare(d, id, n, undefined, false));
@@ -485,8 +405,13 @@ export function useTreasury() {
     resetAll,
     resolve,
     pay,
-    checkout,
-    payVault,
+    chooser,
+    choose,
+    openChooser,
+    handoff,
+    finishPayment,
+    notice,
+    setNotice,
     fundVault,
     reconcileBankA: (tracked: number, actual: number, category: SyncCategory) =>
       dispatch((d) => db.reconcileBankA(d, tracked, actual, category)),

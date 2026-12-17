@@ -36,11 +36,11 @@ export async function authenticateAsync() {
         })
       : await navigator.credentials.create({
           publicKey: {
-            rp: { name: "Kosh Test" },
+            rp: { name: "Kosh" },
             user: {
               id: random(),
               name: "Local vault",
-              displayName: "Kosh test vault",
+              displayName: "Kosh Vault",
             },
             challenge: random(),
             pubKeyCredParams: [

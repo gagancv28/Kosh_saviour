@@ -1,8 +1,3 @@
 [build]
   command = "npm run build:web"
   publish = "dist"
-
-[[redirects]]
-  from = "/api/razorpay/*"
-  to = "/.netlify/functions/razorpay/:splat"
-  status = 200

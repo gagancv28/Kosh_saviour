@@ -9,7 +9,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Check, X } from "lucide-react-native";
+import { X } from "lucide-react-native";
 import * as Clipboard from "expo-clipboard";
 import QRCode from "react-native-qrcode-svg";
 import type { Treasury } from "../useTreasury";
@@ -38,7 +38,6 @@ export function FundingReview({
   q: Item;
   close?: () => void;
 }) {
-  const sandbox = q.kind === "SANDBOX_TRANSFER";
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   async function finish(paid: boolean) {
@@ -54,9 +53,7 @@ export function FundingReview({
   }
   return (
     <View style={[s.card, { borderColor: ink }]}>
-      <Label color={sandbox ? amber : green}>
-        {sandbox ? "Sandbox transfer" : "Verify UPI transfer"}
-      </Label>
+      <Label color={green}>Verify UPI transfer</Label>
       <T bold size={30}>
         {rupees(q.final_lock)}
       </T>
@@ -72,19 +69,18 @@ export function FundingReview({
           : "Only your balances will be updated."}
       </Hint>
       <T color={amber}>
-        {sandbox
-          ? "No money moves. Confirming simulates the transfer in your local balances."
-          : "Check that your UPI app shows a successful payment from Bank A to this Vault before confirming."}
+        Check that your UPI app shows a successful payment from Bank A to this
+        Vault before confirming.
       </T>
       <Button
         primary
         disabled={busy || m.busy || q.final_lock > m.data.balance.A}
-        title={sandbox ? "Confirm sandbox transfer" : "I verified payment"}
+        title="I verified payment"
         onPress={() => finish(true)}
       />
       <Button
         disabled={busy || m.busy}
-        title={sandbox ? "Cancel" : "Not paid"}
+        title="Not paid"
         onPress={() => finish(false)}
       />
     </View>
@@ -93,8 +89,7 @@ export function FundingReview({
 function FromBank({ m, close }: Props) {
   const { config: c, balance } = m.data;
   const [value, setValue] = useState(""),
-    [note, setNote] = useState(""),
-    [log, setLog] = useState(true);
+    [note, setNote] = useState("");
   const amount = amountOf(value),
     insufficient = amount > balance.A;
   const [copy, setCopy] = useState("");
@@ -167,34 +162,7 @@ function FromBank({ m, close }: Props) {
         maxLength={120}
         onChangeText={setNote}
       />
-      {Platform.OS === "web" ? (
-        <Hint>
-          Razorpay Test Checkout updates your local ledger only. No money moves
-          between bank accounts.
-        </Hint>
-      ) : (
-        <Pressable
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: log }}
-          onPress={() => setLog((v) => !v)}
-          style={[s.row, { minHeight: 44 }]}
-        >
-          <View
-            style={{
-              width: 22,
-              height: 22,
-              borderWidth: 1,
-              borderColor: green,
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: log ? green : "white",
-            }}
-          >
-            {log && <Check size={16} color="white" />}
-          </View>
-          <T style={{ flex: 1 }}>Log in transaction ledger</T>
-        </Pressable>
-      )}
+      <Hint>Choose your UPI app, then confirm the result in Kosh.</Hint>
       {blocked && (
         <T color={amber}>Review the pending payment on Home first.</T>
       )}
@@ -206,8 +174,8 @@ function FromBank({ m, close }: Props) {
         }
         disabled={blocked || !validAmount(amount) || insufficient}
         onPress={() => {
-          if (Platform.OS === "web") close();
-          void m.fundVault(amount, note, log);
+          close();
+          m.fundVault(amount, note);
         }}
       />
     </>
@@ -343,9 +311,7 @@ function Receive({ m, close }: Props) {
 }
 export function VaultFunding({ m, close }: Props) {
   const [receive, setReceive] = useState(false);
-  const review = m.data.queue.find(
-    (q) => q.kind === "MANUAL" || q.kind === "SANDBOX_TRANSFER",
-  );
+  const review = m.data.queue.find((q) => q.kind === "MANUAL");
   return (
     <Modal animationType="slide" onRequestClose={close}>
       <SafeAreaView style={{ flex: 1, backgroundColor: paper }}>

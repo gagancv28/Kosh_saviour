@@ -17,19 +17,14 @@ import { Treasury } from "../useTreasury";
 import { validAmount, amountOf, validUpi, rupees } from "../types";
 import { MerchantScanner } from "./MerchantScanner";
 import { categories, classify } from "../services/merchantQr";
-import { canCheckout } from "../services/razorpayService";
 import { secondsLeft, cooldownMs } from "../services/paymentRules";
 export function EmergencyVaultScanner({ m }: { m: Treasury }) {
   const [scanner, showScanner] = useState(false),
     [name, setName] = useState(""),
     [detected, setDetected] = useState(-1);
-  const [prompt, setPrompt] = useState<"release" | "sandbox" | null>(null),
-    [message, notify] = useState("");
-  const [receipt, showReceipt] = useState<{
-    id: string;
-    merchant: string;
-    amount: number;
-  }>();
+  const [prompt, setPrompt] = useState(false),
+    [message, notify] = useState(""),
+    [rawQr, setRawQr] = useState<string>();
   const [payee, p] = useState(""),
     [value, v] = useState(""),
     [index, choose] = useState(-1),
@@ -57,7 +52,7 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
   }, [deadline]);
   function reset() {
     notify("");
-    setPrompt(null);
+    setPrompt(false);
     start(0);
     tick(90);
   }
@@ -85,9 +80,16 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
     notify("");
     setAuth(true);
     try {
-      if (!confirmed && !impulse && Platform.OS !== "web") {
-        const r = await m.authenticatePayment(rupees(n));
+      if (!confirmed && !impulse) {
+        const r = await m
+          .authenticatePayment(rupees(n))
+          .catch(() => ({ success: false }));
+        if (!mounted.current) return;
         if (!r.success) {
+          if (Platform.OS === "web") {
+            setPrompt(true);
+            return;
+          }
           notify(
             "Authentication required. Unlock with device credentials or biometrics.",
           );
@@ -95,85 +97,23 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
         }
       }
       if (!mounted.current) return;
-      const sandbox = !canCheckout(m.online, n);
-      if (!confirmed && (sandbox || Platform.OS === "web")) {
-        setPrompt(sandbox ? "sandbox" : "release");
-        return;
-      }
-      if (confirmed && (prompt === "sandbox") !== sandbox) {
-        setPrompt(null);
-        notify("Connection changed. Review the payment again.");
-        return;
-      }
-      setPrompt(null);
-      const result = await m.payVault(
-        {
-          amountInRupees: n,
-          merchantName: name,
-          merchantUpiId: payee,
-          category: categories[index],
-        },
-        sandbox,
-      );
-      if (!result) {
-        notify("Checkout closed. No debit recorded.");
-        return;
-      }
-      showReceipt(result);
+      setPrompt(false);
+      m.openChooser({
+        flowType: "VAULT_SPEND",
+        amount: n,
+        payeeName: name || payee,
+        payeeUpiId: payee,
+        category: categories[index],
+        rawQr,
+      });
       reset();
     } catch {
-      notify(
-        "Test checkout did not complete. Review your ledger before retrying.",
-      );
+      notify("Could not authenticate. Try again.");
     } finally {
       pending.current = false;
       if (mounted.current) setAuth(false);
     }
   }
-  if (receipt)
-    return (
-      <View style={[s.card, { borderColor: green }]}>
-        <Label color={green}>
-          {receipt.id
-            ? "Razorpay · Test payment successful"
-            : "Local sandbox · Simulated"}
-        </Label>
-        <T bold size={30}>
-          {rupees(receipt.amount)}
-        </T>
-        <T bold>{receipt.merchant}</T>
-        {receipt.id && (
-          <>
-            <Label>Razorpay Payment ID</Label>
-            <T color={green} bold selectable>
-              {receipt.id}
-            </T>
-          </>
-        )}
-        <View style={s.rule} />
-        <Label>
-          {receipt.id || m.demo
-            ? "Updated Vault balance"
-            : "Personal balance unchanged"}
-        </Label>
-        <T size={27} bold color={green}>
-          {rupees(m.data.balance.B)}
-        </T>
-        <Hint>No real money moved.</Hint>
-        <Button primary title="View ledger" onPress={() => m.go(3)} />
-        <Button
-          title="New payment"
-          onPress={() => {
-            showReceipt(undefined);
-            p("");
-            v("");
-            choose(-1);
-            setName("");
-            setDetected(-1);
-          }}
-        />
-      </View>
-    );
   return (
     <>
       <T bold size={32}>
@@ -185,10 +125,7 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
           {rupees(m.data.balance.B)}
         </T>
         <Hint>
-          {canCheckout(m.online, n || 1)
-            ? "Razorpay test mode"
-            : "Local sandbox"}{" "}
-          · No money goes to the scanned UPI ID.
+          Verify the recipient and choose your Vault account in the UPI app.
         </Hint>
       </View>
       {(scanner || !!m.qrImage) && (
@@ -199,7 +136,8 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
             m.setQrImage("");
             showScanner(false);
           }}
-          scan={(q) => {
+          scan={(q, raw) => {
+            setRawQr(raw);
             m.setQrImage("");
             p(q.payee);
             v(q.amount);
@@ -219,6 +157,7 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
             placeholder="merchant@upi"
             value={payee}
             onChangeText={(x) => {
+              setRawQr(undefined);
               p(x.trim());
               setName("");
               const category = classify(x.trim());
@@ -328,13 +267,13 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
       )}
       {!!message && <T color={amber}>{message}</T>}
       {prompt && (
-        <Modal animationType="none" onRequestClose={() => setPrompt(null)}>
+        <Modal animationType="none" onRequestClose={() => setPrompt(false)}>
           <View
             style={{
               flex: 1,
               backgroundColor: paper,
-              justifyContent: "center",
               padding: 20,
+              justifyContent: "center",
             }}
           >
             <View
@@ -342,69 +281,41 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
                 s.card,
                 {
                   borderColor: ink,
-                  maxWidth: 480,
                   width: "100%",
+                  maxWidth: 480,
                   alignSelf: "center",
                 },
               ]}
             >
-              <Label color={green}>
-                {prompt === "release"
-                  ? "Razorpay · Test mode"
-                  : "Local sandbox"}
-              </Label>
-              <T size={24} bold>
-                {prompt === "release"
-                  ? "Confirm Vault Release"
-                  : "Confirm sandbox payment"}
+              <T bold size={24}>
+                Confirm Vault Release
               </T>
-              <T bold size={26} color={green}>
+              <T bold color={green} size={26}>
                 {rupees(n)}
               </T>
-              <T>{name || payee}</T>
-              {!!name && <Hint>{payee}</Hint>}
+              {!!name && <T bold>{name}</T>}
+              <T selectable>{payee}</T>
               <Hint>
-                {prompt === "release"
-                  ? "Continue to Razorpay Test Checkout. A successful test updates your local Vault."
-                  : m.demo
-                    ? "This simulation updates your demo Vault."
-                    : "Your personal balances will stay unchanged."}{" "}
-                No real money moves.
+                Confirm the details here. Authorize payment inside your UPI app.
               </Hint>
               <Button
                 primary
-                busy={auth}
-                title={
-                  prompt === "release"
-                    ? "Continue to Razorpay"
-                    : "Confirm sandbox payment"
-                }
+                title="Choose UPI App"
                 onPress={() => submit(true)}
               />
-              <Button
-                title="Cancel"
-                disabled={auth}
-                onPress={() => setPrompt(null)}
-              />
+              <Button title="Cancel" onPress={() => setPrompt(false)} />
             </View>
           </View>
         </Modal>
       )}
       <Button
-        busy={auth || m.busy}
         primary
-        color={impulse ? amber : green}
+        busy={auth || m.busy}
         disabled={!valid || !!(impulse && deadline && left)}
         title={
           impulse && !deadline
             ? "Start 90-second cool-down"
-            : impulse
-              ? canCheckout(m.online, n)
-                ? "Pay via Razorpay · Test"
-                : "Review sandbox payment"
-              : Platform.OS === "web"
-                ? "Review Vault release"
-                : "Authenticate & pay"
+            : "Choose UPI App & Pay " + rupees(n)
         }
         onPress={() => submit()}
       />

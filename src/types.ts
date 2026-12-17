@@ -15,10 +15,12 @@ export type Tx = {
   is_recurring: number;
   account: "A" | "B";
   source: string;
-  razorpay_payment_id?: string | null;
+  upi_app?: string | null;
+  utr?: string | null;
   spend_category?: string | null;
 };
 export type Config = {
+  last_upi_app?: string | null;
   monthly_essentials: number;
   bankA_label: string;
   bankA_upi_id: string;
@@ -44,8 +46,7 @@ export type Item = {
   final_lock: number;
   status: "QUEUED_OFFLINE" | "AWAITING_UPI" | "COMPLETED" | "DISMISSED";
   created_at: number;
-  kind:
-    "MANUAL" | "SANDBOX_TRANSFER" | "LOCK" | "DRIP" | "ESSENTIAL" | "IMPULSE";
+  kind: "MANUAL" | "LOCK" | "DRIP" | "ESSENTIAL" | "IMPULSE";
   payee: string;
   launched: number;
   reason: string;

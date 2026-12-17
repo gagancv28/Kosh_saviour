@@ -35,7 +35,21 @@ class BankAlerts(val ctx:ReactApplicationContext):ReactContextBaseJavaModule(ctx
  }
  @ReactMethod fun ack(key:String) { if(key.startsWith("tx:")) ctx.store().edit().remove(key).apply() }
 }
+class UpiLauncher(private val ctx: ReactApplicationContext): ReactContextBaseJavaModule(ctx) {
+ override fun getName() = "UpiLauncher"
+ @ReactMethod fun open(uri: String, pkg: String, promise: Promise) {
+  try {
+   require(uri.startsWith("upi://pay?") && pkg in setOf("in.org.npci.upiapp","com.dreamplug.androidapp","in.amazon.mShop.android.shopping"))
+   val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri))
+    .setPackage(pkg).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+   ctx.startActivity(intent)
+   promise.resolve(null)
+  } catch (e: Exception) {
+   promise.reject("UPI_UNAVAILABLE","Unable to open this UPI app.",e)
+  }
+ }
+}
 class BankPackage:ReactPackage {
- override fun createNativeModules(ctx:ReactApplicationContext):List<NativeModule> = listOf(BankAlerts(ctx))
+ override fun createNativeModules(ctx:ReactApplicationContext):List<NativeModule> = listOf(BankAlerts(ctx),UpiLauncher(ctx))
  override fun createViewManagers(ctx:ReactApplicationContext):List<ViewManager<*,*>> = emptyList()
 }

@@ -10,7 +10,7 @@ import {
 } from "react-native";
 import { SafeAreaView, SafeAreaProvider } from "react-native-safe-area-context";
 import { useFonts } from "expo-font";
-import { CheckoutHost } from "./src/components/CheckoutHost";
+import { UpiAppChooserModal } from "./src/components/UpiAppChooserModal";
 import { Brand, LockScreen, Setup } from "./src/components/Access";
 import { Inter_500Medium } from "@expo-google-fonts/inter/500Medium";
 import { Inter_700Bold } from "@expo-google-fonts/inter/700Bold";
@@ -90,6 +90,18 @@ function Shell({ m }: { m: Treasury }) {
           </T>
         </View>
       </View>
+      {(m.chooser || m.data.pending) && <UpiAppChooserModal m={m} />}
+      {!!m.notice && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => m.setNotice("")}
+          style={[s.card, { borderColor: green }]}
+        >
+          <T bold color={green}>
+            {m.notice} · Dismiss
+          </T>
+        </Pressable>
+      )}
       {!!m.error && (
         <Pressable
           style={[s.card, { borderColor: amber }]}
@@ -206,7 +218,6 @@ export default function App() {
         ) : m.data ? (
           m.data.config.onboarding_complete ? (
             <>
-              {m.checkout && <CheckoutHost {...m.checkout} />}
               <Shell m={{ ...m, data: m.data }} />
             </>
           ) : (

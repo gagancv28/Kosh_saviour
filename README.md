@@ -26,7 +26,7 @@ Open [the standalone build](http://localhost:4175). Restart the server after reb
 
 ### Fund the Vault
 
-Choose **Home → + Top up → From Bank A** to review a transfer. Web uses Razorpay Test Checkout for manual transfers and savings locks. Both always record successful test transfers in the local ledger. Copy the Vault UPI ID to use it separately in your payment app. On native devices, online personal accounts launch UPI. Verify success in your bank app before confirming in Kosh. Native demo and offline transfers use a local simulation.
+Choose **Home → + Top up → From Bank A** to review a transfer. Pick a UPI app, select your spending account there and verify the recipient. Only confirm in Kosh after checking the final status.
 
 **Receive via QR** creates a request for Bank B. Leave the amount blank to let the sender choose it. Check Bank B for the incoming credit and confirm the amount once. A QR request alone cannot verify payment. Both funding modes leave model decisions unchanged.
 
@@ -49,15 +49,13 @@ Rebuild existing native development clients after installing the new Expo module
 
 Opening balances do not count as earnings. The save ratio is net change in vault funds divided by recorded primary income. It may be negative when spending previous savings. The model's target is displayed separately. The 30-day burn excludes transfers and identified recurring bills. The reserve uses the higher of estimated remaining costs and the prorated monthly baseline, with a learned safety margin. Feedback updates the weights locally. Confidence is a heuristic.
 
-Native UPI transfers are user-confirmed. Choose the correct funding account and check bank history before confirming. Kosh cannot verify bank settlement.
+## Direct UPI payments
 
-## Vault checkout and deployment
+Kosh uses direct UPI intent handoffs. No payment gateway keys or payment server are required. Publish the web build over HTTPS. Native essential payments require device authentication. Web tries the platform passkey and falls back to in-app confirmation if unavailable or cancelled. Non-essential payments require a 90-second wait.
 
-**Razorpay Test Checkout only updates the local ledger.** No money is sent to a merchant or a personal UPI ID. The web confirmation replaces passkey authentication for Vault payments. Native essential purchases still require device authentication. Non-essential purchases wait 90 seconds.
-
-- Set the public test ID in `EXPO_PUBLIC_RAZORPAY_KEY_ID` before building. Never include a secret in a client build. Publish the `dist` directory from `npm run build:web` over HTTPS.
-- Vault purchases offer the local sandbox offline or without a test ID. The sandbox only posts to sample accounts. Web transfers between accounts require online checkout and a test ID.
-- The client accepts a non-empty payment ID from the test callback. A unique ledger index prevents duplicate posting. Cancellation leaves balances unchanged. The app does not call the legacy order or signature endpoints.
-- A client callback can be forged. Keep this flow restricted to test data. [Razorpay documents](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps) that payments without orders cannot be captured. Real payments require server-created orders, signature verification and settlement reconciliation.
+- Check the source account, recipient and amount before authorizing in the payment app. Even with a sample ledger, external apps can move real money. Never pay a sample recipient.
+- Changing the amount can invalidate a QR signature. If a link is declined, copy the ID and exact amount. Choose **Pay manually and review** before switching apps.
+- Kosh stores one pending payment per ledger before launch and restores it after a restart. Check bank history before marking it paid or retrying. Kosh cannot independently verify settlement. Enter the optional 12-digit UTR to help prevent duplicate records.
+- Build a fresh Android APK to enable package-specific launches through the native module. Android manifest `<queries>` package declarations enable installed-app detection with PackageManager if added later. The chooser lists supported apps without probing installations. On iOS, use the default picker or manual copy for Android-only package targets. Browser support depends on installed apps and OS settings.
 
 See [the audit report](AUDIT.md) for verification and outstanding device checks.

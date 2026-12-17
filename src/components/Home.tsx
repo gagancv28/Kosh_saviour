@@ -95,7 +95,7 @@ export function Row({ t, c }: { t: Tx; c: Config }) {
                       ? "Impulse"
                       : "Essential")}
         </Hint>
-        {(t.razorpay_payment_id || t.source === "sandbox") && (
+        {t.upi_app && (
           <View
             style={{
               alignSelf: "flex-start",
@@ -107,9 +107,8 @@ export function Row({ t, c }: { t: Tx; c: Config }) {
             }}
           >
             <T selectable bold color={green} size={11}>
-              {t.razorpay_payment_id
-                ? "Test · " + t.razorpay_payment_id
-                : "Local sandbox"}
+              {t.upi_app}
+              {t.utr ? " · UTR " + t.utr : ""}
             </T>
           </View>
         )}
@@ -302,8 +301,7 @@ function Split({ m, q }: { m: Treasury; q: Item }) {
   React.useEffect(() => {
     set(q.final_lock);
   }, [q.final_lock]);
-  if (q.kind === "MANUAL" || q.kind === "SANDBOX_TRANSFER")
-    return <FundingReview m={m} q={q} />;
+  if (q.kind === "MANUAL") return <FundingReview m={m} q={q} />;
   if (q.launched)
     return (
       <View style={[s.card, { borderColor: ink }]}>
@@ -392,11 +390,6 @@ function Split({ m, q }: { m: Treasury; q: Item }) {
       )}
       <Hint>
         Pay from {lock ? c.bankA_label : c.bankB_label} to {q.payee}
-        {Platform.OS === "web" && lock
-          ? " · Razorpay test only. No money moves."
-          : m.demo
-            ? " · Sandbox only"
-            : ""}
       </Hint>
       {n > (lock ? m.data.balance.A : m.data.balance.B) && (
         <T color={amber}>

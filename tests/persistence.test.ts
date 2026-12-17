@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
 import type { SQLiteDatabase } from "expo-sqlite";
 import * as store from "../src/db/database";
+import type { PendingPayment } from "../src/services/upiService";
 import { readPreferences, savePreference } from "../src/db/preferences";
 import { vaultFraction } from "../src/types";
 import {
@@ -81,59 +82,107 @@ test("Bank A sync posts only the difference, with no Vault movement or savings s
   assert.deepEqual(saved.weights, original.weights);
   await db.closeAsync();
 });
-test("Razorpay manual and split transfers post once and survive a restart", async () => {
-  let db = await ledger("web-checkout");
-  await setup(db, 1000, 25);
-  const post = (ref: string, splitId?: string) =>
-    db.withTransactionAsync(() =>
-      store.completeTestTransfer(
-        db,
-        250.15,
-        fixture.bankB_upi_id,
-        ref,
-        "Rent",
-        splitId,
-      ),
-    );
-  await assert.rejects(post(""));
-  await post("pay_manual");
-  const manual = await store.read(db);
-  assert.deepEqual(manual.balance, { A: 749.85, B: 275.15 });
-  assert.equal(manual.weights.samples_learned, 0);
-  assert.equal(manual.rows[0].razorpay_payment_id, "pay_manual");
-  assert.equal(manual.rows[0].category, "VAULT_TRANSFER");
+test("UPI handoffs persist, retry and post exactly once on confirmation", async () => {
+  let db = await ledger("direct-upi");
+  await setup(db, 1000, 200);
+  const stage = (p: PendingPayment) =>
+    db.withTransactionAsync(() => store.stagePayment(db, p));
+  const finish = (id: string, paid: boolean, utr = "") =>
+    db.withTransactionAsync(() => store.finishPayment(db, id, paid, utr));
+  const transfer: PendingPayment = {
+    id: "manual",
+    flowType: "VAULT_TRANSFER",
+    amount: 125.12,
+    payeeUpiId: fixture.bankB_upi_id,
+    payeeName: fixture.bankB_label,
+    category: "VAULT_TRANSFER",
+    selectedApp: "PhonePe",
+    createdAt: Date.now(),
+  };
+  await assert.rejects(stage({ ...transfer, amount: 1001 }));
+  await stage(transfer);
+  await assert.rejects(stage({ ...transfer, id: "overlap" }));
+  await db.closeAsync();
+  db = await ledger("direct-upi");
+  const restored = await store.read(db);
+  assert.equal(restored.pending?.selectedApp, "PhonePe");
+  assert.deepEqual(restored.balance, { A: 1000, B: 200 });
+  await stage({ ...transfer, selectedApp: "Google Pay" });
+  await assert.rejects(finish("manual", true, "123"));
+  await finish("manual", true, "012345678901");
+  await assert.rejects(finish("manual", true));
+  const paid = await store.read(db);
+  assert.equal(paid.pending, null);
+  assert.deepEqual(paid.balance, { A: 874.88, B: 325.12 });
+  assert.equal(paid.rows[0].utr, "012345678901");
+  assert.equal(paid.rows[0].upi_app, "Google Pay");
+  assert.equal(paid.config.last_upi_app, "Google Pay");
+  assert.equal(paid.weights.samples_learned, 0);
+  const spend: PendingPayment = {
+    ...transfer,
+    id: "spend",
+    flowType: "VAULT_SPEND",
+    amount: 50,
+    payeeName: "Clinic",
+    payeeUpiId: "clinic@bank",
+    category: "Medical / Pharmacy",
+    rawQr: "upi://pay?pa=clinic@bank&pn=Clinic&tr=A&sign=B",
+  };
+  await stage(spend);
+  await finish("spend", false);
+  assert.deepEqual((await store.read(db)).balance, paid.balance);
+  await stage(spend);
+  await assert.rejects(finish("spend", true, "012345678901"));
+  assert.equal((await store.read(db)).pending?.rawQr, spend.rawQr);
+  await finish("spend", true);
+  const spent = await store.read(db);
+  assert.deepEqual(spent.balance, { A: 874.88, B: 275.12 });
+  assert.equal(spent.rows[0].merchant, "Clinic");
+  assert.equal(spent.rows[0].category, "ESSENTIAL");
+  assert.equal(spent.rows[0].spend_category, spend.category);
+  assert.equal(spent.rows[0].upi_app, "PhonePe");
   await db.withTransactionAsync(async () => {
     await store.ingest(
       db,
-      { amount: 500, type: "CREDIT", category: "ESSENTIAL", merchant: "Work" },
+      {
+        type: "CREDIT",
+        amount: 500,
+        merchant: "Income",
+        category: "ESSENTIAL",
+      },
       true,
-      "split",
+      "credit",
     );
   });
-  const before = await store.read(db);
-  await assert.rejects(post("pay_manual", "split"));
-  assert.deepEqual(await store.read(db), before);
-  await post("pay_split", "split");
-  await assert.rejects(post("pay_again", "split"));
+  const lock: PendingPayment = {
+    ...transfer,
+    id: "split",
+    queueId: "credit",
+    flowType: "CREDIT_LOCK",
+  };
+  await stage(lock);
+  await finish("split", false);
+  assert.equal((await store.read(db)).weights.samples_learned, 0);
+  await stage(lock);
+  await finish("split", true, "123456789012");
   await db.closeAsync();
-  db = await ledger("web-checkout");
-  const saved = await store.read(db);
-  assert.deepEqual(saved.balance, { A: 999.7, B: 525.3 });
-  assert.equal(saved.queue.length, 0);
-  assert.equal(saved.weights.samples_learned, 1);
-  assert.equal(
-    saved.rows.find((t) => t.razorpay_payment_id === "pay_split")?.category,
-    "VAULT_TRANSFER",
-  );
+  db = await ledger("direct-upi");
+  const final = await store.read(db);
+  assert.deepEqual(final.balance, { A: 1249.76, B: 400.24 });
+  assert.equal(final.weights.samples_learned, 1);
+  assert.equal(final.rows[0].utr, "123456789012");
+  assert.equal(final.rows[0].category, "VAULT_TRANSFER");
+  assert.equal(final.queue.length, 0);
+  assert.equal(final.pending, null);
   await db.closeAsync();
 });
 test("manual funding requires confirmation, survives reload and never trains the model", async () => {
   let db = await ledger("self-transfer");
   await setup(db, 500, 10);
   const before = await store.read(db);
-  const begin = (id: string, n: number, log = true, sandbox = false) =>
+  const begin = (id: string, n: number, log = true) =>
     db.withTransactionAsync(() =>
-      store.beginFunding(db, id, n, fixture.bankB_upi_id, "June", log, sandbox),
+      store.beginFunding(db, id, n, fixture.bankB_upi_id, "June", log),
     );
   const finish = (id: string, paid: boolean) =>
     db.withTransactionAsync(() => store.resolveItem(db, id, paid));
@@ -158,7 +207,7 @@ test("manual funding requires confirmation, survives reload and never trains the
   assert.equal(paid.rows[0].category, "VAULT_TRANSFER");
   assert.equal(paid.rows[0].merchant, "First → Second · June");
   assert.ok(vaultFraction(paid.balance) > vaultFraction(before.balance));
-  await begin("private", 399.85, false, true);
+  await begin("private", 399.85, false);
   await finish("private", true);
   await db.closeAsync();
   db = await ledger("self-transfer");
@@ -169,13 +218,13 @@ test("manual funding requires confirmation, survives reload and never trains the
   assert.deepEqual(after.queue, []);
   await db.closeAsync();
 });
-test("legacy checkout configuration is removed without changing accounts", async () => {
+test("obsolete configuration is removed without changing accounts", async () => {
   let db = await ledger("remove-key");
   await setup(db, 125, 207);
   const before = await store.read(db);
   await db.withTransactionAsync(() =>
     db.execAsync(
-      "ALTER TABLE user_config ADD COLUMN razorpay_key_id TEXT; UPDATE user_config SET razorpay_key_id='obsolete';",
+      "ALTER TABLE user_config ADD COLUMN legacy_key_id TEXT; UPDATE user_config SET legacy_key_id='obsolete';",
     ),
   );
   await db.closeAsync();
@@ -225,14 +274,14 @@ test("Vault deposits persist with optional ledger entries and no credit splits",
   assert.deepEqual((await store.read(db)).balance, saved.balance);
   await db.closeAsync();
 });
-test("upgrading the old category constraint preserves receipts and posts each deposit once", async () => {
+test("upgrading the old category constraint preserves past debits and posts each deposit once", async () => {
   const db = await open("legacy-deposits");
   await db.withTransactionAsync(() =>
     db.execAsync(`
     CREATE TABLE transactions(id TEXT PRIMARY KEY,type TEXT,amount REAL,merchant TEXT,
       category TEXT CHECK(category IN ('ESSENTIAL','RECURRING_BILL','IMPULSE','VAULT_TRANSFER')),
-      timestamp INTEGER,is_recurring INTEGER,account TEXT,source TEXT,razorpay_payment_id TEXT,spend_category TEXT);
-    CREATE UNIQUE INDEX unique_gateway_payment ON transactions(razorpay_payment_id);
+      timestamp INTEGER,is_recurring INTEGER,account TEXT,source TEXT,legacy_reference TEXT,spend_category TEXT);
+    CREATE UNIQUE INDEX unique_gateway_payment ON transactions(legacy_reference);
     INSERT INTO transactions VALUES('old','DEBIT',25,'Apollo','ESSENTIAL',1,0,'B','gateway','pay_old','Medical');
     CREATE TABLE balances(account TEXT PRIMARY KEY,paise INTEGER NOT NULL);
     INSERT INTO balances VALUES('B',7500);
@@ -244,7 +293,7 @@ test("upgrading the old category constraint preserves receipts and posts each de
   const state = await store.read(db);
   assert.deepEqual(state.balance, { A: 0, B: 76.25 });
   assert.equal(state.rows[0].merchant, "Direct Vault Deposit");
-  assert.equal(state.rows[1].razorpay_payment_id, "pay_old");
+  assert.equal(state.rows[1].utr, null);
   assert.equal(state.rows[1].spend_category, "Medical");
   await db.closeAsync();
 });
@@ -280,7 +329,7 @@ test("web SQLite persists a trained offline split and balances across cold resta
   await db.closeAsync();
   db = await ledger("primary");
   const saved = await store.read(db);
-  assert.ok(!("razorpay_key_id" in saved.config));
+  assert.ok(!("legacy_key_id" in saved.config));
   assert.equal(saved.config.monthly_essentials, 3000);
   assert.deepEqual(saved.balance, { A: 7000.25, B: 0 });
   assert.equal(saved.weights.samples_learned, 1);
@@ -301,7 +350,7 @@ test("web SQLite persists a trained offline split and balances across cold resta
   assert.equal(realizedSaveRatio(paid.rows), 2100.15 / 7300.25);
   assert.equal(paid.queue.length, 0);
   const json = await store.exportLedger(db);
-  assert.equal(json.includes("razorpay_key_id"), false);
+  assert.equal(json.includes("legacy_key_id"), false);
   assert.equal(JSON.parse(json).transfers[0].status, "COMPLETED");
   await store.wipe(db);
   await db.closeAsync();
@@ -362,51 +411,4 @@ test("monthly floor, insufficient funds, due drip and isolated demo ledger", asy
   assert.equal((await store.read(db)).rows.length, 2);
   await db.closeAsync();
   await demo.closeAsync();
-});
-test("stateless Razorpay verification checks the amount even across function instances", async () => {
-  const { createGateway } = require("../preview/razorpay.cjs");
-  const key = [
-    "rzp",
-    "test",
-    require("node:crypto").randomBytes(8).toString("hex"),
-  ].join("_");
-  const gateway = () =>
-    createGateway(
-      key,
-      "fake",
-      async () => ({
-        ok: true,
-        json: async () => ({
-          id: "order_sample",
-          amount: 75000,
-          currency: "INR",
-        }),
-      }),
-      true,
-    );
-  const order = await gateway()("/order", { keyId: key, amount: 75000 });
-  const body = {
-    proof: order.proof,
-    amount: 75000,
-    razorpay_order_id: order.id,
-    razorpay_payment_id: "pay_sample",
-    razorpay_signature: require("node:crypto")
-      .createHmac("sha256", "fake")
-      .update("order_sample|pay_sample")
-      .digest("hex"),
-  };
-  assert.equal((await gateway()("/verify", body)).ok, true);
-  assert.equal(
-    (await gateway()("/verify", { ...body, amount: 5000 })).ok,
-    false,
-  );
-  assert.equal(
-    (
-      await gateway()("/verify", {
-        ...body,
-        proof: { ...order.proof, until: 1 },
-      })
-    ).ok,
-    false,
-  );
 });

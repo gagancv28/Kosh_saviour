@@ -16,7 +16,7 @@ export function MerchantScanner({
   imageUri: string;
   setImageUri: (uri: string) => void;
   close: () => void;
-  scan: (value: ReturnType<typeof parseMerchantQr>) => void;
+  scan: (value: ReturnType<typeof parseMerchantQr>, raw: string) => void;
 }) {
   const [permission, request] = useCameraPermissions();
   const [error, setError] = useState(""),
@@ -63,7 +63,7 @@ export function MerchantScanner({
     } catch {
       /* Feedback is optional on browsers without vibration. */
     }
-    scan(value);
+    scan(value, data.trim());
   }
   async function upload() {
     if (done.current || picking.current) return;
