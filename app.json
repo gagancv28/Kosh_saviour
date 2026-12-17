@@ -35,7 +35,7 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Authenticate to unlock Kosh and approve vault payments."
+          "faceIDPermission": "Authenticate to unlock Kosh."
         }
       ],
       "./plugins/bankAlerts.js"

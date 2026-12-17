@@ -15,6 +15,7 @@ import {
   copyText,
   isMerchantQr,
   NamedApp,
+  webHomeLink,
 } from "../services/upiService";
 import { samples } from "../services/merchantQr";
 import { rupees } from "../types";
@@ -69,6 +70,39 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
       setFeedback("Copy unavailable. Select the UPI ID or amount above.");
     }
   }
+  const showBanner = !!m.copyBanner && (!m.chooser || m.busy);
+  const retryApp = m.chooser
+    ? selected
+    : apps.find((a) => a.name === pending?.selectedApp)?.name;
+  const copyActions = (
+    <>
+      <View style={s.row}>
+        {["Copy UPI ID", "Copy Amount"].map((title, i) => (
+          <Pressable
+            accessibilityRole="button"
+            key={title}
+            style={{
+              flex: 1,
+              borderWidth: 1,
+              borderColor: ink,
+              padding: 10,
+              alignItems: "center",
+            }}
+            onPress={() => copy(!!i)}
+          >
+            <T bold size={13}>
+              {title}
+            </T>
+          </Pressable>
+        ))}
+      </View>
+      {!!feedback && (
+        <T color={green} accessibilityLiveRegion="polite">
+          {feedback}
+        </T>
+      )}
+    </>
+  );
   return (
     <Modal onRequestClose={close} animationType="slide">
       <SafeAreaView style={{ flex: 1, backgroundColor: paper }}>
@@ -103,11 +137,40 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
                 </Pressable>
               )}
             </View>
-            {!!m.copyBanner && (!m.chooser || m.busy) && (
+            {showBanner && (
               <View style={[s.card, { borderColor: green }]}>
                 <T bold color={green} accessibilityLiveRegion="polite">
                   {m.copyBanner}
                 </T>
+                {copyActions}
+                {Platform.OS === "web" && retryApp && (
+                  <>
+                    <a
+                      href={webHomeLink(retryApp)}
+                      style={{
+                        display: "block",
+                        padding: 12,
+                        backgroundColor: "#FFFFFF",
+                        border: "1px solid " + green,
+                        color: green,
+                        textAlign: "center",
+                        fontFamily: "Inter_700Bold, sans-serif",
+                        fontSize: 14,
+                        textDecoration: "none",
+                      }}
+                    >
+                      Tap again to launch {retryApp}
+                    </a>
+                    <Hint>
+                      If Chrome stays on this page, switch to {retryApp} from
+                      your home screen and paste the UPI ID.
+                    </Hint>
+                    <Hint>
+                      On some Android phones, Chrome restricts opening apps like
+                      BHIM, CRED or Amazon Pay without a payment link.
+                    </Hint>
+                  </>
+                )}
               </View>
             )}
             {m.chooser ? (
@@ -277,44 +340,22 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
                 {m.error}
               </T>
             )}
-            <View style={s.card}>
-              <Hint>
-                If GPay/PhonePe declines a personal UPI link for security
-                reasons, copy the UPI ID and pay directly inside the app.
-              </Hint>
-              <View style={s.row}>
-                {["Copy UPI ID", "Copy Amount"].map((title, i) => (
-                  <Pressable
-                    accessibilityRole="button"
-                    key={title}
-                    style={{
-                      flex: 1,
-                      borderWidth: 1,
-                      borderColor: ink,
-                      padding: 10,
-                      alignItems: "center",
-                    }}
-                    onPress={() => copy(!!i)}
-                  >
-                    <T bold size={13}>
-                      {title}
-                    </T>
-                  </Pressable>
-                ))}
+            {!showBanner && (
+              <View style={s.card}>
+                <Hint>
+                  If GPay/PhonePe declines a personal UPI link for security
+                  reasons, copy the UPI ID and pay directly inside the app.
+                </Hint>
+                {copyActions}
+                {!!m.chooser && (
+                  <Button
+                    disabled={m.busy}
+                    title="Pay manually and review"
+                    onPress={() => m.handoff("Manual")}
+                  />
+                )}
               </View>
-              {!!feedback && (
-                <T color={green} accessibilityLiveRegion="polite">
-                  {feedback}
-                </T>
-              )}
-              {!!m.chooser && (
-                <Button
-                  disabled={m.busy}
-                  title="Pay manually and review"
-                  onPress={() => m.handoff("Manual")}
-                />
-              )}
-            </View>
+            )}
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>

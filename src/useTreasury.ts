@@ -7,6 +7,11 @@ import {
   copyAndOpenHint,
   openAppHome,
   isMerchantQr,
+  startWebCopy,
+  readWebCopy,
+  commitWebCopy,
+  clearWebCopy,
+  copyBannerText,
 } from "./services/upiService";
 import { openDatabaseAsync, SQLiteDatabase } from "expo-sqlite";
 import * as db from "./db/database";
@@ -22,14 +27,12 @@ import {
 const alerts = NativeModules.BankAlerts;
 type Work = (d: SQLiteDatabase) => Promise<unknown>;
 export function useTreasury() {
-  // The Android photo picker can background Kosh and unmount the locked form.
   // Keep only the picker URI in memory until the Vault tab resumes.
   const [qrImage, setQrImage] = useState("");
   const [locked, setLocked] = useState(false),
     [appLock, setAppLock] = useState(false),
     [savingLock, setSavingLock] = useState(false);
-  const requiresLock = useRef(false),
-    prompting = useRef(false);
+  const requiresLock = useRef(false);
   const [chooser, choose] = useState<Payment>();
   const [copyBanner, setCopyBanner] = useState("");
   const [notice, setNotice] = useState("");
@@ -68,8 +71,29 @@ export function useTreasury() {
     setNotice("");
     const next = stores.current.get(sample) ?? (await db.openStore(sample));
     stores.current.set(sample, next);
+    const recovery = Platform.OS === "web" ? readWebCopy(sample) : null;
+    if (recovery?.payment) {
+      try {
+        await next.withTransactionAsync(() =>
+          db.stagePayment(next, recovery.payment!),
+        );
+        commitWebCopy(sample, recovery);
+      } catch {
+        clearWebCopy(sample);
+        setError(
+          "Could not restore the handoff. Check your UPI history before retrying.",
+        );
+      }
+    }
     await next.withTransactionAsync(() => db.sync(next, net.current));
     const state = await db.read(next);
+    setCopyBanner(
+      state.pending &&
+        recovery?.id === state.pending.id &&
+        recovery.app === state.pending.selectedApp
+        ? copyBannerText(state.pending, recovery.copied)
+        : "",
+    );
     const c = state.config;
     await savePreference(prefs.current!, "demo", sample);
     ref.current = next;
@@ -174,14 +198,15 @@ export function useTreasury() {
     });
     const tick = setInterval(poll, 4000);
     const sub = AppState.addEventListener("change", (v) => {
-      if (Platform.OS !== "web" && v === "background" && !prompting.current)
-        lockNow();
+      // Resume only refreshes data, including pending UPI confirmations.
+      // Only init and Lock now can lock an open session.
       if (v === "active") {
         poll();
         refreshPayment();
       }
     });
     function refreshPayment() {
+      if (Platform.OS === "web" && document.hidden) return;
       if (ref.current)
         void run(async () => {
           set(await db.read(ref.current!));
@@ -258,6 +283,10 @@ export function useTreasury() {
           }
         }
         await savePreference(prefs.current!, "app_lock", false);
+        if (Platform.OS === "web") {
+          clearWebCopy(true);
+          clearWebCopy(false);
+        }
         requiresLock.current = false;
         setAppLock(false);
         setError("");
@@ -324,8 +353,20 @@ export function useTreasury() {
         !isMerchantQr(p)
           ? selectedApp
           : undefined;
+      if (home && Platform.OS === "web") {
+        const record = startWebCopy(p, home, demo);
+        setCopyBanner(copyBannerText(p, record.copied));
+        if (await dispatch((d) => db.stagePayment(d, p))) {
+          choose(undefined);
+          commitWebCopy(demo, record);
+        } else {
+          setError(
+            "Could not save the pending payment. Reload and check your UPI history before retrying.",
+          );
+        }
+        return;
+      }
       if (home) {
-        // Clipboard writes need the original user gesture on mobile browsers.
         try {
           setCopyBanner(await copyAndOpenHint(p, home));
         } catch {
@@ -336,6 +377,7 @@ export function useTreasury() {
         }
       }
       if (!(await dispatch((d) => db.stagePayment(d, p)))) return;
+      if (Platform.OS === "web") clearWebCopy(demo);
       choose(undefined);
       if (home) await openAppHome(home);
       else if (selectedApp !== "Manual") await launchUpi(p);
@@ -357,6 +399,8 @@ export function useTreasury() {
     setBusy(true);
     try {
       if (await dispatch((d) => db.finishPayment(d, pending.id, paid, utr))) {
+        if (Platform.OS === "web") clearWebCopy(demo);
+        setCopyBanner("");
         choose(undefined);
         setNotice(
           paid
@@ -407,18 +451,6 @@ export function useTreasury() {
     toggleLock,
     savingLock,
     lockNow,
-    authenticatePayment: async (amount: string) => {
-      prompting.current = true;
-      try {
-        return await LocalAuthentication.authenticateAsync({
-          promptMessage: "Approve vault payment of " + amount,
-          disableDeviceFallback: false,
-          fallbackLabel: "Use device PIN",
-        });
-      } finally {
-        prompting.current = false;
-      }
-    },
     data,
     demo,
     online,

@@ -42,7 +42,7 @@ Rebuild existing native development clients after installing the new Expo module
 - Web uses a bundled SQL.js runtime and commits SQLite snapshots to IndexedDB. Keep a stable HTTPS origin across redeployments. A different scheme, host, port, browser profile or device has separate data. Conflicting tab writes are rejected. Reload before editing from a different tab. Legacy preview snapshots can migrate only while their old session is available on that origin.
 - No ledger sync or remote backup is provided. Browser data can be cleared or evicted. Private browsing, device loss, uninstalling the app or removing its data can destroy the ledger. An offline native app works without Metro once built. The static web page needs a network connection for a cold page load.
 - **Export My Ledger (JSON)** includes the active ledger, transfer destinations, balances and model weights. Keep it private. **Reset All App Data** confirms deletion of both ledgers, pending items, model history and lock settings. It cannot remove external exports, OS-managed passkeys or bank records. Close other tabs first.
-- App Lock is a local screen gate. No additional database encryption is applied. The web fallback for missing platform authentication is for previews and cannot authorize a vault payment. Keep the device itself secure. Notification previews can display amounts.
+- App Lock protects startup, reload and manual Lock now. Switching apps or tabs leaves the session unlocked. No additional database encryption is applied. The web fallback for missing platform authentication is for previews. Keep the device itself secure. Notification previews can display amounts.
 - Android notification access is optional. Use a trusted package and your primary account suffix. The native listener temporarily buffers matching credit notifications in private preferences. The app processes them on resume and during foreground checks. Revoke access in system settings to disable the listener. iOS and web support manual entry. Alert wording and duplicate notifications can cause errors. Reconcile the ledger with bank statements.
 
 ## Balances and model
@@ -51,7 +51,7 @@ Opening balances do not count as earnings. The save ratio is net change in vault
 
 ## Direct UPI payments
 
-Kosh uses direct UPI intent handoffs. No payment gateway keys or payment server are required. Publish the web build over HTTPS. Native essential payments require device authentication. Web tries the platform passkey and falls back to in-app confirmation if unavailable or cancelled. Non-essential payments require a 90-second wait.
+Kosh uses direct UPI intent handoffs. No payment gateway keys or payment server are required. Publish the web build over HTTPS. Essential Vault payments open the UPI chooser immediately. Non-essential payments require a 90-second wait. Authorize the payment in your UPI app and check its status before confirming in Kosh.
 
 - Check the source account, recipient and amount before authorizing in the payment app. Even with a sample ledger, external apps can move real money. Never pay a sample recipient.
 - A non-empty `mc` field selects one-tap merchant handoff. It does not prove the recipient's identity. Kosh preserves the scanned query and only fills or edits `am` when needed. Editing an amount can invalidate a QR signature.

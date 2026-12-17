@@ -102,7 +102,7 @@ export function Rules({ m }: { m: Treasury }) {
         <Hint>
           {Platform.OS === "web"
             ? "Locks both ledgers on reload. Preview bypass is available only without a device authenticator."
-            : "Unlock both ledgers with your fingerprint or device PIN when opening or returning to Kosh."}{" "}
+            : "Unlock both ledgers with your fingerprint or device PIN when starting Kosh or after choosing Lock now. Switching apps keeps Kosh unlocked."}{" "}
           Changes save immediately.
         </Hint>
         {m.appLock && (

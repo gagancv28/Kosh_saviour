@@ -6,6 +6,10 @@ import {
   Payment,
   apps,
   appHomeUri,
+  startWebCopy,
+  readWebCopy,
+  commitWebCopy,
+  clearWebCopy,
   isMerchantQr,
 } from "../src/services/upiService";
 const query =
@@ -61,17 +65,95 @@ test("amount edits leave scanned keys, optional currency and missing note untouc
   );
   assert.equal(appUri(payment, "PhonePe"), "phonepe://pay?" + original);
 });
+const currentUrl = "https://kosh.vercel.app/?from=upi&x=1#home";
 test("personal app home links contain no payment data", () => {
   for (const app of apps) {
     assert.equal(appHomeUri(app.name), app.home + "://");
-    const intent = appHomeUri(app.name, true);
+    const intent = appHomeUri(app.name, true, currentUrl);
+    assert.ok(
+      intent.endsWith(
+        ";S.browser_fallback_url=" + encodeURIComponent(currentUrl) + ";end",
+      ),
+    );
+    assert.doesNotMatch(intent, /category=|LAUNCHER/);
     assert.ok(intent.includes("package=" + app.pkg + ";"));
     assert.doesNotMatch(intent, /\?|\/pay|\bam=|\btn=|\bpa=/);
   }
-  assert.equal(
-    appHomeUri("PhonePe", true),
-    "intent://#Intent;scheme=phonepe;package=com.phonepe.app;end",
-  );
+  assert.equal(appHomeUri("PhonePe", true), "phonepe://");
+  assert.equal(appHomeUri("Google Pay", true), "tez://");
+  assert.equal(appHomeUri("Paytm", true), "paytmmp://");
+});
+test("Android copy and launch run synchronously with a recoverable pending request", () => {
+  const events: string[] = [];
+  const data = new Map<string, string>();
+  let destination = "";
+  const field = {
+    value: "",
+    style: {},
+    focus() {},
+    select() {},
+    setSelectionRange() {},
+    remove() {},
+  };
+  const mocks = {
+    navigator: { userAgent: "Android Chrome" },
+    document: {
+      createElement: () => field,
+      body: { appendChild() {} },
+      execCommand(command: string) {
+        events.push(command);
+        return true;
+      },
+    },
+    sessionStorage: {
+      getItem: (key: string) => data.get(key),
+      setItem(key: string, value: string) {
+        events.push("save");
+        data.set(key, value);
+      },
+      removeItem: (key: string) => data.delete(key),
+    },
+    window: {
+      location: {
+        get href() {
+          return currentUrl;
+        },
+        set href(uri: string) {
+          events.push("launch");
+          destination = uri;
+        },
+      },
+    },
+  };
+  const originals = Object.getOwnPropertyDescriptors(globalThis);
+  try {
+    for (const [key, value] of Object.entries(mocks))
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+    const record = startWebCopy(
+      { ...p, rawQr: undefined, selectedApp: "PhonePe" },
+      "PhonePe",
+      false,
+    );
+    assert.deepEqual(events, ["copy", "save", "launch"]);
+    assert.equal(field.value, p.payeeUpiId);
+    assert.equal(destination, appHomeUri("PhonePe", true, currentUrl));
+    assert.equal(readWebCopy(false)?.payment?.id, p.id);
+    assert.equal(readWebCopy(true), null);
+    commitWebCopy(false, record);
+    assert.deepEqual(readWebCopy(false), {
+      id: p.id,
+      app: "PhonePe",
+      copied: true,
+    });
+    clearWebCopy(false);
+    assert.equal(readWebCopy(false), null);
+  } finally {
+    for (const key of Object.keys(mocks)) {
+      if (originals[key])
+        Object.defineProperty(globalThis, key, originals[key]);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
 test("app schemes and Android package intents preserve the payment query", () => {
   assert.equal(appUri(p, "Google Pay"), "tez://upi/pay?" + query);

@@ -96,11 +96,114 @@ export function appUri(p: Payment, name: AppName, androidWeb = false) {
   return "upi://pay?" + query;
 }
 // A personal handoff only identifies the app. Never send recipient or payment fields.
-export function appHomeUri(name: NamedApp, androidWeb = false) {
+export function appHomeUri(
+  name: NamedApp,
+  androidWeb = false,
+  fallbackUrl?: string,
+) {
   const app = apps.find((a) => a.name === name)!;
   if (!androidWeb) return app.home + "://";
   const scheme = app.name === "Google Pay" ? "tez" : app.home;
-  return "intent://#Intent;scheme=" + scheme + ";package=" + app.pkg + ";end";
+  if (!fallbackUrl) return scheme + "://";
+  return (
+    "intent://#Intent;scheme=" +
+    scheme +
+    ";package=" +
+    app.pkg +
+    ";S.browser_fallback_url=" +
+    encodeURIComponent(fallbackUrl) +
+    ";end"
+  );
+}
+export function webHomeLink(name: NamedApp) {
+  return appHomeUri(
+    name,
+    /Android/i.test(navigator.userAgent),
+    window.location.href,
+  );
+}
+
+export function copyWebNow(value: string) {
+  const field = document.createElement("textarea");
+  const previous = document.activeElement as HTMLElement | null;
+  field.value = value;
+  field.readOnly = true;
+  field.style.cssText =
+    "position:fixed;left:-9999px;top:0;font-size:16px;opacity:0";
+  document.body.appendChild(field);
+  try {
+    field.focus({ preventScroll: true });
+    field.select();
+    field.setSelectionRange(0, value.length);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    previous?.focus?.({ preventScroll: true });
+  }
+}
+
+// A fallback redirect can reload this tab before the asynchronous SQLite commit.
+// Keep the full request only until that commit completes.
+type WebCopy = {
+  id: string;
+  app: NamedApp;
+  copied: boolean;
+  payment?: PendingPayment;
+};
+const copyKey = (demo: boolean) =>
+  demo ? "kosh:copy:demo" : "kosh:copy:personal";
+export function readWebCopy(demo: boolean): WebCopy | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(copyKey(demo)) || "null");
+  } catch {
+    return null;
+  }
+}
+export function clearWebCopy(demo: boolean) {
+  try {
+    sessionStorage.removeItem(copyKey(demo));
+  } catch {}
+}
+export function commitWebCopy(demo: boolean, record: WebCopy) {
+  const { id, app, copied } = record;
+  try {
+    sessionStorage.setItem(copyKey(demo), JSON.stringify({ id, app, copied }));
+  } catch {
+    clearWebCopy(demo);
+  }
+}
+export function copyBannerText(p: Payment, copied: boolean) {
+  return (
+    (copied ? "UPI ID copied: " : "Copy manually: ") +
+    p.payeeUpiId +
+    " · Pay " +
+    rupees(p.amount)
+  );
+}
+export function startWebCopy(
+  payment: PendingPayment,
+  app: NamedApp,
+  demo: boolean,
+) {
+  const copied = copyWebNow(payment.payeeUpiId);
+  const record: WebCopy = { id: payment.id, app, copied, payment };
+  try {
+    sessionStorage.setItem(copyKey(demo), JSON.stringify(record));
+  } catch {
+    // Without a synchronous backup, save to SQLite before offering the retry link.
+    return record;
+  }
+  // Stay in the original click stack. Never defer navigation to a promise or timer.
+  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    try {
+      window.location.href = webHomeLink(app);
+    } catch {
+      /* The confirmation card has a native anchor retry. */
+    }
+  }
+  return record;
 }
 export async function openAppHome(name: NamedApp) {
   const { Platform, NativeModules } =
@@ -109,10 +212,7 @@ export async function openAppHome(name: NamedApp) {
   if (Platform.OS === "android" && NativeModules.UpiLauncher?.openHome) {
     await NativeModules.UpiLauncher.openHome(app.pkg);
   } else if (Platform.OS === "web") {
-    const android = /Android/i.test(navigator.userAgent);
-    if (!android && !/iPhone|iPad|iPod/i.test(navigator.userAgent))
-      throw Error("Open the app on your phone.");
-    window.location.assign(appHomeUri(name, android));
+    window.location.href = webHomeLink(name);
   } else {
     const Linking = require("expo-linking") as typeof import("expo-linking");
     await Linking.openURL(
@@ -157,10 +257,7 @@ export async function copyText(value: string) {
 }
 export async function copyAndOpenHint(p: Payment, app?: NamedApp) {
   await copyText(p.payeeUpiId);
-  if (app)
-    return (
-      "UPI ID copied · Paste inside " + app + " to pay " + rupees(p.amount)
-    );
+  if (app) return copyBannerText(p, true);
   return (
     "Copied · Pay " +
     rupees(p.amount) +
