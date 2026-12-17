@@ -154,6 +154,23 @@ export function Field({ label, ...p }: TextInputProps & { label: string }) {
     </View>
   );
 }
+export function AccountModePicker({
+  mode,
+  onChange,
+}: {
+  mode: import("../types").Config["account_mode"];
+  onChange: (mode: import("../types").Config["account_mode"]) => void;
+}) {
+  return (
+    <Choices
+      options={["Two Accounts", "One Account"]}
+      value={mode === "SINGLE_ACCOUNT" ? "One Account" : "Two Accounts"}
+      select={(v) =>
+        onChange(v === "One Account" ? "SINGLE_ACCOUNT" : "TWO_ACCOUNT")
+      }
+    />
+  );
+}
 export function Choices({
   options,
   value,

@@ -130,14 +130,19 @@ function Shell({ m }: { m: Treasury }) {
           <T style={{ flex: 1 }} color={online ? green : amber} bold size={13}>
             {q.launched
               ? "Verify payment result"
-              : online
-                ? queue.length +
-                  " pending · Review " +
+              : m.data.config.account_mode === "SINGLE_ACCOUNT"
+                ? (q.kind === "DRIP" ? "Drip due" : "Review split") +
+                  " · " +
                   rupees(q.final_lock) +
-                  " via UPI"
-                : "Offline Mode: " +
-                  rupees(q.credit_amount) +
-                  " calculated & queued locally"}
+                  " · Virtual Vault"
+                : online
+                  ? queue.length +
+                    " pending · Review " +
+                    rupees(q.final_lock) +
+                    " via UPI"
+                  : "Offline Mode: " +
+                    rupees(q.credit_amount) +
+                    " calculated & queued locally"}
           </T>
           <ChevronRight color={ink} size={18} />
         </Pressable>

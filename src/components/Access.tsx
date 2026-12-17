@@ -14,6 +14,7 @@ import { validUpi, amountOf, validAmount } from "../types";
 import type { Treasury } from "../useTreasury";
 import {
   Button,
+  AccountModePicker,
   T,
   Label,
   Field,
@@ -162,6 +163,7 @@ export function Setup({ m }: { m: Treasury }) {
     [error, fail] = useState(""),
     [saving, wait] = useState(false);
   const busy = saving || m.busy;
+  const single = c.account_mode === "SINGLE_ACCOUNT";
   const Arrow = expanded ? ChevronUp : ChevronDown;
   const invalidAmount = (x: string) =>
     !!x.trim() &&
@@ -171,14 +173,22 @@ export function Setup({ m }: { m: Treasury }) {
     if (busy) return;
     const first = c.bankA_upi_id.trim(),
       second = c.bankB_upi_id.trim();
-    if (!c.bankA_label.trim() || !c.bankB_label.trim())
-      return fail("Enter both bank names.");
+    if (!c.bankA_label.trim() || (!single && !c.bankB_label.trim()))
+      return fail(single ? "Enter your bank name." : "Enter both bank names.");
     if (
       !validUpi(first) ||
-      !validUpi(second) ||
-      first.toLowerCase() === second.toLowerCase()
+      (!single &&
+        (!validUpi(second) || first.toLowerCase() === second.toLowerCase()))
     )
-      return fail("Enter two different UPI IDs in the format name@bank.");
+      return fail(
+        single
+          ? "Enter your UPI ID in the format name@bank."
+          : "Enter two different UPI IDs in the format name@bank.",
+      );
+    if (single && amountOf(openingB) > amountOf(openingA)) {
+      setExpanded(true);
+      return fail("Protected funds cannot exceed your bank balance.");
+    }
     const invalidBalance = [openingA, openingB].some(invalidAmount);
     if (invalidBalance || invalidAmount(baseline)) {
       if (invalidBalance) setExpanded(true);
@@ -234,9 +244,18 @@ export function Setup({ m }: { m: Treasury }) {
                 <T bold size={24}>
                   Set up your accounts
                 </T>
+                <AccountModePicker
+                  mode={c.account_mode}
+                  onChange={(account_mode) => {
+                    if (account_mode === c.account_mode || busy) return;
+                    set({ ...c, account_mode });
+                    fail("");
+                  }}
+                />
                 <Hint>
-                  Use two accounts you own. Kosh keeps this ledger on your
-                  device.
+                  {single
+                    ? "Kosh will track a Virtual Vault inside your single account—hiding protected funds from your Spendable balance without bank transfers."
+                    : "Use two accounts you own. Kosh keeps this ledger on your device."}
                 </Hint>
                 <Pressable
                   accessibilityRole="button"
@@ -249,6 +268,7 @@ export function Setup({ m }: { m: Treasury }) {
                   </T>
                 </Pressable>
                 {(["A", "B"] as const).map((k) => {
+                  if (single && k === "B") return null;
                   const name = k === "A" ? "bankA_label" : "bankB_label",
                     upi = k === "A" ? "bankA_upi_id" : "bankB_upi_id";
                   return (
@@ -287,14 +307,20 @@ export function Setup({ m }: { m: Treasury }) {
                 {expanded && (
                   <>
                     <Field
-                      label="Available balance (₹)"
+                      label={
+                        single ? "Bank balance (₹)" : "Available balance (₹)"
+                      }
                       keyboardType="decimal-pad"
                       placeholder="0"
                       value={openingA}
                       onChangeText={A}
                     />
                     <Field
-                      label="Vault balance (₹)"
+                      label={
+                        single
+                          ? "Protected portion (₹) · Optional"
+                          : "Vault balance (₹)"
+                      }
                       keyboardType="decimal-pad"
                       placeholder="0"
                       value={openingB}

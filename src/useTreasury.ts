@@ -416,6 +416,25 @@ export function useTreasury() {
       setBusy(false);
     }
   }
+  async function moveVirtual(amount: number, queueId?: string) {
+    if (lock.current || switching.current) return false;
+    lock.current = true;
+    setBusy(true);
+    try {
+      const success = await dispatch((d) => db.moveVirtual(d, amount, queueId));
+      if (success)
+        setNotice(
+          rupees(amount) +
+            (data?.queue.some((q) => q.id === queueId && q.kind === "DRIP")
+              ? " released to Spendable"
+              : " locked in Virtual Vault"),
+        );
+      return success;
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
   function fundVault(amount: number, note: string) {
     if (!data) return;
     openChooser({
@@ -430,6 +449,8 @@ export function useTreasury() {
   function pay(id: string, amount: number) {
     const q = data?.queue.find((x) => x.id === id);
     if (!q || !data || !["LOCK", "DRIP"].includes(q.kind)) return;
+    if (data.config.account_mode === "SINGLE_ACCOUNT")
+      return moveVirtual(amount, id);
     openChooser({
       flowType: q.kind === "LOCK" ? "CREDIT_LOCK" : "DRIP",
       amount,
@@ -476,6 +497,7 @@ export function useTreasury() {
     notice,
     setNotice,
     fundVault,
+    moveVirtual,
     reconcileBankA: (tracked: number, actual: number, category: SyncCategory) =>
       dispatch((d) => db.reconcileBankA(d, tracked, actual, category)),
     receiveVault: (amount: number, note: string) =>

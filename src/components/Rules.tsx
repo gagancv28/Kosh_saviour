@@ -21,6 +21,7 @@ import {
   s,
   Button,
   Choices,
+  AccountModePicker,
   Field,
   Hint,
   Label,
@@ -40,6 +41,9 @@ export function Rules({ m }: { m: Treasury }) {
     [saved, mark] = useState(false),
     [saving, wait] = useState(false);
   const drip = m.data.queue.find((q) => q.kind === "DRIP");
+  const single = c.account_mode === "SINGLE_ACCOUNT";
+  const virtual = m.data.config.account_mode === "SINGLE_ACCOUNT";
+  const switching = c.account_mode !== m.data.config.account_mode;
   const insufficient =
     m.data.balance.B < (drip?.final_lock ?? m.data.config.drip_amount);
   const blocked = m.data.queue.some((q) => q.launched);
@@ -138,8 +142,9 @@ export function Rules({ m }: { m: Treasury }) {
             </T>
             <Hint>
               {c.drip_mode === "DAILY" ? "Every morning" : "Every Monday"} at 8
-              AM local time. Open Kosh to approve the release from Bank B.
-              Missed releases do not stack.
+              AM local time. Open Kosh to approve the release from{" "}
+              {virtual ? "your Virtual Vault" : "Bank B"}. Missed releases do
+              not stack.
             </Hint>
           </>
         )}
@@ -155,13 +160,22 @@ export function Rules({ m }: { m: Treasury }) {
           </Hint>
         )}
         {insufficient && <T color={amber}>Insufficient Vault balance</T>}
-        {drip && !m.online && <Hint>Connect to release this allowance.</Hint>}
+        {drip && !virtual && !m.online && (
+          <Hint>Connect to release this allowance.</Hint>
+        )}
         {drip && blocked && (
           <Hint>Review the pending payment on Home first.</Hint>
         )}
         <Button
           title="Release Scheduled Drip Now"
-          disabled={m.busy || !drip || insufficient || !m.online || blocked}
+          disabled={
+            m.busy ||
+            switching ||
+            !drip ||
+            insufficient ||
+            (!virtual && !m.online) ||
+            blocked
+          }
           onPress={() => {
             if (drip) void m.pay(drip.id, drip.final_lock);
           }}
@@ -169,10 +183,33 @@ export function Rules({ m }: { m: Treasury }) {
       </View>
       <View style={s.card}>
         <Label>Your own accounts</Label>
+        <AccountModePicker
+          mode={c.account_mode}
+          onChange={(account_mode) => {
+            if (account_mode === c.account_mode || saving) return;
+            set({
+              ...c,
+              account_mode,
+              ...(virtual && account_mode === "TWO_ACCOUNT"
+                ? { bankB_label: "Bank B", bankB_upi_id: "" }
+                : {}),
+            });
+          }}
+        />
+        {switching && (
+          <Hint>
+            Saving keeps both tracked balances unchanged. Kosh won’t move money
+            at your bank. Check your actual balances before switching.
+          </Hint>
+        )}
         {field("Bank A · spending account", "bankA_label")}
         {field("Bank A UPI ID", "bankA_upi_id")}
-        {field("Bank B · savings account", "bankB_label")}
-        {field("Bank B UPI ID", "bankB_upi_id")}
+        {!single && (
+          <>
+            {field("Bank B · savings account", "bankB_label")}
+            {field("Bank B UPI ID", "bankB_upi_id")}
+          </>
+        )}
         <Field
           label="Baseline monthly essentials (₹)"
           keyboardType="decimal-pad"
@@ -182,9 +219,20 @@ export function Rules({ m }: { m: Treasury }) {
         <Hint>
           {m.demo
             ? "Changes here only affect the sample accounts."
-            : "Check both IDs in your UPI app. Balances are local estimates."}
+            : single
+              ? "Protected funds remain in your bank account."
+              : "Check both IDs in your UPI app. Balances are local estimates."}
         </Hint>
       </View>
+      {single && (
+        <View style={s.card}>
+          <Hint>
+            Want harder separation? Move your Protected balance into a sweep FD
+            / savings pocket in your bank app, or switch to Two Accounts
+            anytime.
+          </Hint>
+        </View>
+      )}
       {!m.demo && NativeModules.BankAlerts && (
         <View style={s.card}>
           <Label>Optional Android credit alerts</Label>
@@ -214,21 +262,20 @@ export function Rules({ m }: { m: Treasury }) {
         onPress={async () => {
           wait(true);
           try {
-            mark(
-              await m.save(
-                {
-                  ...c,
-                  monthly_essentials: optionalAmount(baseline),
-                  drip_amount: optionalAmount(amount),
-                  bankA_label: c.bankA_label.trim(),
-                  bankB_label: c.bankB_label.trim(),
-                  bankA_upi_id: c.bankA_upi_id.trim(),
-                  bankB_upi_id: c.bankB_upi_id.trim(),
-                },
-                0,
-                0,
-              ),
+            const success = await m.save(
+              {
+                ...c,
+                monthly_essentials: optionalAmount(baseline),
+                drip_amount: optionalAmount(amount),
+                bankA_label: c.bankA_label.trim(),
+                bankB_label: c.bankB_label.trim(),
+                bankA_upi_id: c.bankA_upi_id.trim(),
+                bankB_upi_id: c.bankB_upi_id.trim(),
+              },
+              0,
+              0,
             );
+            mark(success);
           } finally {
             wait(false);
           }

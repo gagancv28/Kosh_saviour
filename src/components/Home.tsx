@@ -298,6 +298,7 @@ function Split({ m, q }: { m: Treasury; q: Item }) {
   const [n, set] = useState(q.final_lock);
   const lock = q.kind === "LOCK",
     c = m.data.config;
+  const single = c.account_mode === "SINGLE_ACCOUNT";
   React.useEffect(() => {
     set(q.final_lock);
   }, [q.final_lock]);
@@ -389,7 +390,13 @@ function Split({ m, q }: { m: Treasury; q: Item }) {
         </>
       )}
       <Hint>
-        Pay from {lock ? c.bankA_label : c.bankB_label} to {q.payee}
+        {single
+          ? (lock ? "Spendable → Protected" : "Protected → Spendable") +
+            " · No bank transfer"
+          : "Pay from " +
+            (lock ? c.bankA_label : c.bankB_label) +
+            " to " +
+            q.payee}
       </Hint>
       {n > (lock ? m.data.balance.A : m.data.balance.B) && (
         <T color={amber}>
@@ -398,7 +405,7 @@ function Split({ m, q }: { m: Treasury; q: Item }) {
             : "Insufficient Vault balance"}
         </T>
       )}
-      {!m.online && lock ? (
+      {!single && !m.online && lock ? (
         <Button
           primary
           title={
@@ -414,10 +421,20 @@ function Split({ m, q }: { m: Treasury; q: Item }) {
       ) : (
         <Button
           primary
-          title={(lock ? "Lock " : "Release ") + rupees(n) + " via UPI"}
+          title={
+            (lock ? "Lock " : "Release ") +
+            rupees(n) +
+            (single
+              ? lock
+                ? " in Virtual Vault"
+                : " to Spendable"
+              : " via UPI")
+          }
           busy={m.busy}
           disabled={
-            !m.online || !n || n > (lock ? m.data.balance.A : m.data.balance.B)
+            (!single && !m.online) ||
+            !n ||
+            n > (lock ? m.data.balance.A : m.data.balance.B)
           }
           onPress={() => m.pay(q.id, n)}
         />
@@ -434,6 +451,7 @@ export function Home({ m }: { m: Treasury }) {
   const [modal, show] = useState<EntryMode | null>(null);
   const { balance: b, config: c, rows, queue } = m.data;
   const share = vaultFraction(b);
+  const single = c.account_mode === "SINGLE_ACCOUNT";
   return (
     <>
       <View style={s.between}>
@@ -461,11 +479,19 @@ export function Home({ m }: { m: Treasury }) {
               ]}
             >
               <View style={[s.between, { marginBottom: 9 }]}>
-                <Label color={color}>Bank {k}</Label>
+                <View style={{ flex: 1 }}>
+                  <Label color={color}>
+                    {single && i ? "Virtual Vault" : "Bank " + k}
+                  </Label>
+                </View>
                 <Icon size={18} color={color} />
               </View>
               <T bold size={12} color={color}>
-                {i ? "Vault protected" : "Spendable"}
+                {i
+                  ? single
+                    ? "Protected · Same bank"
+                    : "Vault protected"
+                  : "Spendable"}
               </T>
               <T
                 numberOfLines={1}
@@ -477,7 +503,7 @@ export function Home({ m }: { m: Treasury }) {
                 {rupees(b[k])}
               </T>
               <T size={12} color={color} numberOfLines={1}>
-                {i ? c.bankB_label : c.bankA_label}
+                {i && !single ? c.bankB_label : c.bankA_label}
               </T>
               <Pressable
                 accessibilityRole="button"
@@ -519,8 +545,13 @@ export function Home({ m }: { m: Treasury }) {
         </View>
         <View style={s.between}>
           <Hint>{Math.round(share * 100)}% in vault</Hint>
-          <Hint>Ledger total · {rupees(money(b.A + b.B))}</Hint>
+          {!single && <Hint>Ledger total · {rupees(money(b.A + b.B))}</Hint>}
         </View>
+        {single && (
+          <Hint>
+            Total in bank: {rupees(money(b.A + b.B))} (tracked locally)
+          </Hint>
+        )}
       </View>
       {queue[0] && <Split key={queue[0].id} m={m} q={queue[0]} />}
       <View style={{ gap: 10 }}>

@@ -69,12 +69,20 @@ export function EmergencyVaultScanner({ m }: { m: Treasury }) {
         Vault UPI
       </T>
       <View style={[s.card, { borderColor: green }]}>
-        <Label color={green}>Bank B · {c.bankB_label}</Label>
+        <Label color={green}>
+          {c.account_mode === "SINGLE_ACCOUNT"
+            ? "Virtual Vault · " + c.bankA_label
+            : "Bank B · " + c.bankB_label}
+        </Label>
         <T size={28} bold color={green}>
           {rupees(m.data.balance.B)}
         </T>
         <Hint>
-          Verify the recipient and choose your Vault account in the UPI app.
+          {c.account_mode === "SINGLE_ACCOUNT"
+            ? "Pay from " +
+              c.bankA_label +
+              " in your UPI app. Confirming deducts the payment from Protected."
+            : "Verify the recipient and choose your Vault account in the UPI app."}
         </Hint>
       </View>
       {(scanner || !!m.qrImage) && (

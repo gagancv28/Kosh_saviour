@@ -20,6 +20,7 @@ export type Tx = {
   spend_category?: string | null;
 };
 export type Config = {
+  account_mode: "TWO_ACCOUNT" | "SINGLE_ACCOUNT";
   last_upi_app?: string | null;
   monthly_essentials: number;
   bankA_label: string;

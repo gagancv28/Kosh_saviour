@@ -412,3 +412,159 @@ test("monthly floor, insufficient funds, due drip and isolated demo ledger", asy
   await db.closeAsync();
   await demo.closeAsync();
 });
+
+test("Virtual Vault persists offline splits, top-ups, drips and confirmed merchant payments", async () => {
+  let db = await ledger("single-account");
+  const config = {
+    ...(await store.read(db)).config,
+    ...fixture,
+    bankB_label: "",
+    bankB_upi_id: "",
+    account_mode: "SINGLE_ACCOUNT" as const,
+    drip_amount: 0,
+  };
+  const run = (work: () => Promise<void>) => db.withTransactionAsync(work);
+  await assert.rejects(
+    run(() => store.saveConfig(db, config, 20, 21)),
+    /Protected/,
+  );
+  await run(() => store.saveConfig(db, config, 1000.05, 300.03));
+  let state = await store.read(db);
+  assert.equal(state.config.bankB_label, "Virtual Vault");
+  assert.equal(state.config.bankB_upi_id, "");
+  assert.equal(state.config.drip_amount, 0);
+  assert.deepEqual(state.balance, { A: 700.02, B: 300.03 });
+  await assert.rejects(run(() => store.moveVirtual(db, 700.03)));
+  await run(() => store.moveVirtual(db, 100.02));
+  state = await store.read(db);
+  assert.deepEqual(state.balance, { A: 600, B: 400.05 });
+  assert.equal(state.weights.samples_learned, 0);
+  assert.equal(state.rows[0].merchant, "Virtual Lock");
+  assert.equal(state.rows[0].category, "VAULT_TRANSFER");
+  await run(async () => {
+    await store.ingest(
+      db,
+      {
+        type: "CREDIT",
+        amount: 12000,
+        category: "ESSENTIAL",
+        merchant: "Salary",
+      },
+      false,
+      "salary",
+    );
+  });
+  const before = await store.read(db);
+  assert.equal(before.queue[0].payee, "");
+  await run(() => store.moveVirtual(db, 3100, "salary"));
+  await assert.rejects(run(() => store.moveVirtual(db, 3100, "salary")));
+  state = await store.read(db);
+  assert.deepEqual(state.balance, { A: 9500, B: 3500.05 });
+  assert.equal(state.weights.samples_learned, 1);
+  assert.notEqual(
+    state.weights.base_save_ratio,
+    before.weights.base_save_ratio,
+  );
+  assert.equal(state.queue.length, 0);
+  assert.equal(state.pending, null);
+  await run(() =>
+    store.saveConfig(db, { ...state.config, drip_amount: 250 }, 0, 0),
+  );
+  await run(async () =>
+    store.sync(db, false, (await store.read(db)).config.next_drip),
+  );
+  const drip = (await store.read(db)).queue[0];
+  assert.equal(drip.kind, "DRIP");
+  await assert.rejects(run(() => store.moveVirtual(db, 1, drip.id)));
+  await run(() => store.moveVirtual(db, 250, drip.id));
+  const released = await store.read(db);
+  assert.deepEqual(released.balance, { A: 9750, B: 3250.05 });
+  assert.deepEqual(released.weights, state.weights);
+  const p: PendingPayment = {
+    id: "clinic",
+    flowType: "VAULT_SPEND",
+    amount: 480,
+    payeeName: "Clinic",
+    payeeUpiId: "clinic@bank",
+    category: "Medical / Pharmacy",
+    selectedApp: "PhonePe",
+    createdAt: Date.now(),
+  };
+  await assert.rejects(
+    run(() => store.stagePayment(db, { ...p, flowType: "VAULT_TRANSFER" })),
+  );
+  await run(() => store.stagePayment(db, p));
+  await db.closeAsync();
+  db = await ledger("single-account");
+  state = await store.read(db);
+  assert.equal(state.config.account_mode, "SINGLE_ACCOUNT");
+  assert.deepEqual(state.balance, released.balance);
+  assert.equal(state.pending?.id, p.id);
+  await assert.rejects(
+    run(() =>
+      store.saveConfig(
+        db,
+        { ...state.config, ...fixture, account_mode: "TWO_ACCOUNT" },
+        0,
+        0,
+      ),
+    ),
+    /pending payment/,
+  );
+  await run(() => store.finishPayment(db, p.id, true));
+  await assert.rejects(run(() => store.finishPayment(db, p.id, true)));
+  assert.deepEqual((await store.read(db)).balance, { A: 9750, B: 2770.05 });
+  await run(() => store.reconcileBankA(db, 12520.05, 12000, "ESSENTIAL"));
+  assert.deepEqual((await store.read(db)).balance, { A: 9229.95, B: 2770.05 });
+  await run(() => store.reconcileBankA(db, 12000, 2100, "ESSENTIAL"));
+  assert.deepEqual((await store.read(db)).balance, { A: 0, B: 2100 });
+  await db.closeAsync();
+});
+
+test("existing accounts migrate to two-account mode and unstarted splits follow mode changes", async () => {
+  let db = await ledger("mode-switch");
+  await setup(db, 300, 400);
+  await db.withTransactionAsync(async () => {
+    await store.ingest(
+      db,
+      {
+        type: "CREDIT",
+        amount: 5000,
+        category: "ESSENTIAL",
+        merchant: "Stipend",
+      },
+      true,
+      "stipend",
+    );
+    await db.execAsync("ALTER TABLE user_config DROP COLUMN account_mode");
+  });
+  await db.closeAsync();
+  db = await ledger("mode-switch");
+  const initial = await store.read(db);
+  assert.equal(initial.config.account_mode, "TWO_ACCOUNT");
+  await db.withTransactionAsync(() =>
+    store.saveConfig(
+      db,
+      { ...initial.config, account_mode: "SINGLE_ACCOUNT" },
+      0,
+      0,
+    ),
+  );
+  const one = await store.read(db);
+  assert.equal(one.queue[0].payee, "");
+  assert.equal(one.config.bankB_upi_id, "");
+  assert.deepEqual(one.balance, initial.balance);
+  const two = { ...one.config, account_mode: "TWO_ACCOUNT" as const };
+  await assert.rejects(
+    db.withTransactionAsync(() => store.saveConfig(db, two, 0, 0)),
+  );
+  await db.withTransactionAsync(() =>
+    store.saveConfig(db, { ...two, ...fixture }, 0, 0),
+  );
+  const restored = await store.read(db);
+  assert.deepEqual(restored, initial);
+  await assert.rejects(
+    db.withTransactionAsync(() => store.moveVirtual(db, 500, "stipend")),
+  );
+  await db.closeAsync();
+});

@@ -88,6 +88,7 @@ export function FundingReview({
 }
 function FromBank({ m, close }: Props) {
   const { config: c, balance } = m.data;
+  const single = c.account_mode === "SINGLE_ACCOUNT";
   const [value, setValue] = useState(""),
     [note, setNote] = useState("");
   const amount = amountOf(value),
@@ -104,38 +105,42 @@ function FromBank({ m, close }: Props) {
         <View style={s.rule} />
         <Label color={green}>To</Label>
         <T selectable bold color={green}>
-          {c.bankB_label} ({c.bankB_upi_id})
+          {single
+            ? "Virtual Vault · Same bank"
+            : c.bankB_label + " (" + c.bankB_upi_id + ")"}
         </T>
       </View>
-      <View style={{ gap: 6 }}>
-        <Pressable
-          accessibilityRole="button"
-          hitSlop={6}
-          style={{
-            alignSelf: "flex-start",
-            paddingHorizontal: 12,
-            paddingVertical: 8,
-            borderWidth: 1,
-            borderColor: ink,
-            backgroundColor: "white",
-          }}
-          onPress={async () => {
-            try {
-              if (await Clipboard.setStringAsync(c.bankB_upi_id)) {
-                setCopy("Copied");
-                return;
-              }
-            } catch {}
-            setCopy("Select the UPI ID above to copy it.");
-          }}
-        >
-          <T bold size={13}>
-            Copy Bank B UPI ID
-          </T>
-        </Pressable>
-        {!!copy && <Hint>{copy}</Hint>}
-        <Hint>Or paste {c.bankB_upi_id} directly inside GPay / PhonePe</Hint>
-      </View>
+      {!single && (
+        <View style={{ gap: 6 }}>
+          <Pressable
+            accessibilityRole="button"
+            hitSlop={6}
+            style={{
+              alignSelf: "flex-start",
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              borderWidth: 1,
+              borderColor: ink,
+              backgroundColor: "white",
+            }}
+            onPress={async () => {
+              try {
+                if (await Clipboard.setStringAsync(c.bankB_upi_id)) {
+                  setCopy("Copied");
+                  return;
+                }
+              } catch {}
+              setCopy("Select the UPI ID above to copy it.");
+            }}
+          >
+            <T bold size={13}>
+              Copy Bank B UPI ID
+            </T>
+          </Pressable>
+          {!!copy && <Hint>{copy}</Hint>}
+          <Hint>Or paste {c.bankB_upi_id} directly inside GPay / PhonePe</Hint>
+        </View>
+      )}
       <Field
         label="Amount (₹)"
         value={value}
@@ -155,14 +160,23 @@ function FromBank({ m, close }: Props) {
           </T>
         )
       )}
-      <Field
-        label="Note · Optional"
-        placeholder="Manual Vault Transfer"
-        value={note}
-        maxLength={120}
-        onChangeText={setNote}
-      />
-      <Hint>Choose your UPI app, then confirm the result in Kosh.</Hint>
+      {single ? (
+        <Hint>
+          Only your Spendable and Protected balances change. No bank transfer is
+          made.
+        </Hint>
+      ) : (
+        <>
+          <Field
+            label="Note · Optional"
+            placeholder="Manual Vault Transfer"
+            value={note}
+            maxLength={120}
+            onChangeText={setNote}
+          />
+          <Hint>Choose your UPI app, then confirm the result in Kosh.</Hint>
+        </>
+      )}
       {blocked && (
         <T color={amber}>Review the pending payment on Home first.</T>
       )}
@@ -170,10 +184,20 @@ function FromBank({ m, close }: Props) {
         primary
         busy={m.busy}
         title={
-          "Transfer " + rupees(validAmount(amount) ? amount : 0) + " to Vault"
+          single
+            ? "Lock " +
+              rupees(validAmount(amount) ? amount : 0) +
+              " in Virtual Vault"
+            : "Transfer " +
+              rupees(validAmount(amount) ? amount : 0) +
+              " to Vault"
         }
         disabled={blocked || !validAmount(amount) || insufficient}
-        onPress={() => {
+        onPress={async () => {
+          if (single) {
+            if (await m.moveVirtual(amount)) close();
+            return;
+          }
           close();
           m.fundVault(amount, note);
         }}
@@ -310,6 +334,7 @@ function Receive({ m, close }: Props) {
   );
 }
 export function VaultFunding({ m, close }: Props) {
+  const single = m.data.config.account_mode === "SINGLE_ACCOUNT";
   const [receive, setReceive] = useState(false);
   const review = m.data.queue.find((q) => q.kind === "MANUAL");
   return (
@@ -331,7 +356,7 @@ export function VaultFunding({ m, close }: Props) {
           >
             <View style={s.between}>
               <T bold size={25} style={{ flex: 1 }}>
-                Fund Vault (Bank B)
+                {single ? "Move to Vault" : "Fund Vault (Bank B)"}
               </T>
               <Pressable
                 accessibilityRole="button"
@@ -342,7 +367,9 @@ export function VaultFunding({ m, close }: Props) {
                 <X color={ink} />
               </Pressable>
             </View>
-            {review ? (
+            {single ? (
+              <FromBank m={m} close={close} />
+            ) : review ? (
               <FundingReview m={m} q={review} close={close} />
             ) : (
               <>

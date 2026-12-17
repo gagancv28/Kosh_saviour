@@ -7,6 +7,7 @@ import {
   Entry,
   SyncCategory,
   balanceDifference,
+  money,
   validAmount,
   vaultDepositLabel,
   nextRelease,
@@ -149,6 +150,10 @@ export async function initialize(db: DB, demo: boolean) {
       if (/^[a-z]+_key_id$/i.test(name))
         await db.execAsync("ALTER TABLE user_config DROP COLUMN " + name);
     }
+    if (!columns.some((c) => c.name === "account_mode"))
+      await db.execAsync(
+        "ALTER TABLE user_config ADD COLUMN account_mode TEXT NOT NULL DEFAULT 'TWO_ACCOUNT' CHECK(account_mode IN ('TWO_ACCOUNT','SINGLE_ACCOUNT'))",
+      );
     if (!columns.some((c) => c.name === "monthly_essentials"))
       await db.execAsync(
         "ALTER TABLE user_config ADD COLUMN monthly_essentials REAL NOT NULL DEFAULT 0",
@@ -200,23 +205,29 @@ export async function read(db: DB) {
 }
 export type Data = Awaited<ReturnType<typeof read>>;
 export async function saveConfig(db: DB, c: Config, a: number, b: number) {
+  const single = c.account_mode === "SINGLE_ACCOUNT";
+  if (single) c = { ...c, bankB_label: "Virtual Vault", bankB_upi_id: "" };
   if (
     !(c.monthly_essentials === 0 || validAmount(c.monthly_essentials)) ||
     !c.bankA_label.trim() ||
     !c.bankB_label.trim() ||
     !validUpi(c.bankA_upi_id) ||
-    !validUpi(c.bankB_upi_id) ||
+    (!single && !validUpi(c.bankB_upi_id)) ||
     c.bankA_upi_id.toLowerCase() === c.bankB_upi_id.toLowerCase() ||
     !(c.drip_amount === 0 || validAmount(c.drip_amount)) ||
     ![a, b].every((x) => x === 0 || validAmount(x))
   )
-    throw Error("Check account labels, two distinct UPI IDs and amounts.");
+    throw Error(
+      single
+        ? "Check your bank name, UPI ID and amounts."
+        : "Check account labels, two distinct UPI IDs and amounts.",
+    );
   if (
     c.alerts_package &&
     (!/^[\w.]+$/.test(c.alerts_package) || !/^\d{4}$/.test(c.account_suffix))
   )
     throw Error("Enter an Android package name and four account digits.");
-  const { config: old, queue } = await read(db);
+  const { config: old, queue, pending } = await read(db);
   if (
     queue.some((q) => q.kind === "DRIP") &&
     (old.drip_amount !== c.drip_amount || old.drip_mode !== c.drip_mode)
@@ -226,12 +237,29 @@ export async function saveConfig(db: DB, c: Config, a: number, b: number) {
     );
   }
 
-  if (
-    queue.length &&
+  if (old.account_mode !== c.account_mode) {
+    if (
+      pending ||
+      queue.some((q) => q.launched || !["LOCK", "DRIP"].includes(q.kind))
+    )
+      throw Error("Review the pending payment before switching accounts.");
+    // Only retarget unstarted recommendations. Completed transfers keep their history.
+    await db.runAsync(
+      "UPDATE transfer_queue SET payee=CASE kind WHEN 'LOCK' THEN ? ELSE ? END WHERE kind IN ('LOCK','DRIP') AND launched=0 AND status IN ('QUEUED_OFFLINE','AWAITING_UPI')",
+      c.bankB_upi_id,
+      single ? "" : c.bankA_upi_id,
+    );
+  } else if (
+    (queue.length || pending) &&
     (old.bankA_upi_id !== c.bankA_upi_id || old.bankB_upi_id !== c.bankB_upi_id)
   )
     throw Error("Resolve pending transfers before changing UPI IDs.");
   if (!old.onboarding_complete) {
+    if (single) {
+      if (b > a)
+        throw Error("Protected funds cannot exceed your bank balance.");
+      a = balanceDifference(a, b);
+    }
     if (a)
       await record(
         db,
@@ -258,7 +286,8 @@ export async function saveConfig(db: DB, c: Config, a: number, b: number) {
       );
   }
   await db.runAsync(
-    "UPDATE user_config SET bankA_label=?,bankB_label=?,bankA_upi_id=?,bankB_upi_id=?,drip_mode=?,drip_amount=?,onboarding_complete=1,next_drip=?,alerts_package=?,account_suffix=?,monthly_essentials=?",
+    "UPDATE user_config SET account_mode=?,bankA_label=?,bankB_label=?,bankA_upi_id=?,bankB_upi_id=?,drip_mode=?,drip_amount=?,onboarding_complete=1,next_drip=?,alerts_package=?,account_suffix=?,monthly_essentials=?",
+    c.account_mode,
     c.bankA_label,
     c.bankB_label,
     c.bankA_upi_id,
@@ -307,19 +336,40 @@ export async function reconcileBankA(
   if (actual !== 0 && !validAmount(actual))
     throw Error("Enter a valid balance of zero or more.");
   const { config, balance } = await read(db);
-  if (!config.onboarding_complete || tracked !== balance.A)
+  const single = config.account_mode === "SINGLE_ACCOUNT";
+  if (
+    !config.onboarding_complete ||
+    tracked !== (single ? money(balance.A + balance.B) : balance.A)
+  )
     throw Error("Bank A changed. Review the latest balance before syncing.");
-  const diff = balanceDifference(actual, balance.A);
+  const diff = balanceDifference(actual, tracked);
   if (!diff) return;
   if (diff < 0 && category !== "IMPULSE" && category !== "ESSENTIAL")
     throw Error("Choose Impulse or Essential.");
-  // The post_balance trigger applies the difference once, without credit ingestion.
+  // Exhaust spendable first when an actual bank outflow reached protected funds.
+  const protectedLoss = single
+    ? Math.max(0, balanceDifference(balance.B, actual))
+    : 0;
+  if (protectedLoss)
+    await record(
+      db,
+      uid(),
+      "B",
+      "DEBIT",
+      protectedLoss,
+      "Balance Sync · " + config.bankA_label,
+      category,
+      Date.now(),
+      "balance_sync",
+    );
+  const adjustment = balanceDifference(Math.abs(diff), protectedLoss);
+  if (!adjustment) return;
   await record(
     db,
     uid(),
     "A",
     diff < 0 ? "DEBIT" : "CREDIT",
-    Math.abs(diff),
+    adjustment,
     "Balance Sync · " + config.bankA_label,
     diff < 0 ? category : "ESSENTIAL",
     Date.now(),
@@ -410,8 +460,7 @@ export async function ingest(
   const { config, rows, weights, balance } = await read(db);
   if (t.type === "DEBIT" && t.amount > balance.A)
     throw Error("Insufficient spendable balance");
-  if (!config.onboarding_complete)
-    throw Error("Set up both accounts in Rules first.");
+  if (!config.onboarding_complete) throw Error("Complete account setup first.");
   if (
     automatic &&
     (!config.account_suffix || !t.account?.endsWith(config.account_suffix))
@@ -464,7 +513,14 @@ export async function sync(db: DB, online: boolean, now = Date.now()) {
   const { config: c, queue } = await read(db);
   if (c.onboarding_complete && c.drip_amount && now >= c.next_drip) {
     if (!queue.some((q) => q.kind === "DRIP"))
-      await enqueue(db, uid(), "DRIP", c.drip_amount, c.bankA_upi_id, online);
+      await enqueue(
+        db,
+        uid(),
+        "DRIP",
+        c.drip_amount,
+        c.account_mode === "SINGLE_ACCOUNT" ? "" : c.bankA_upi_id,
+        online,
+      );
     await db.runAsync(
       "UPDATE user_config SET next_drip=?",
       nextRelease(c.drip_mode, now),
@@ -483,15 +539,18 @@ export async function prepare(
   launch = true,
 ) {
   if (merchant) await enqueue(db, id, merchant.kind, n, merchant.payee, true);
-  const { balance, queue, weights } = await read(db);
+  const { balance, queue, weights, config } = await read(db);
   const q = queue.find((x) => x.id === id);
+  const virtual =
+    config.account_mode === "SINGLE_ACCOUNT" &&
+    (q?.kind === "LOCK" || q?.kind === "DRIP");
   if (
     !q ||
     queue.some((x) => x.launched) ||
     !validAmount(n) ||
     n > q.credit_amount ||
     n > (q.kind === "LOCK" ? balance.A : balance.B) ||
-    !validUpi(q.payee)
+    (virtual ? launch : !validUpi(q.payee))
   )
     throw Error("Check balance, amount and pending payments.");
   const previous = q.trained ? q.final_lock : q.recommended_lock;
@@ -513,6 +572,60 @@ export async function prepare(
     n,
     +launch,
     id,
+  );
+}
+// Called inside one treasury transaction. Paired postings preserve the bank total.
+export async function moveVirtual(db: DB, amount: number, queueId?: string) {
+  const { config, balance, pending, queue } = await read(db);
+  if (
+    config.account_mode !== "SINGLE_ACCOUNT" ||
+    !config.onboarding_complete ||
+    pending ||
+    queue.some((q) => q.launched)
+  )
+    throw Error("Check account mode and any pending payments.");
+  const item = queue.find((q) => q.id === queueId);
+  const release = item?.kind === "DRIP";
+  if (
+    queueId !== undefined &&
+    (!item ||
+      (!release && item.kind !== "LOCK") ||
+      (release && amount !== item.final_lock))
+  )
+    throw Error("This split or release is no longer available.");
+  if (!validAmount(amount) || amount > (release ? balance.B : balance.A))
+    throw Error("Check the amount and available balance.");
+  if (item) {
+    await prepare(db, item.id, amount, undefined, false);
+    await db.runAsync(
+      "UPDATE transfer_queue SET status='COMPLETED' WHERE id=?",
+      item.id,
+    );
+  }
+  const id = item?.id ?? uid(),
+    now = Date.now(),
+    name = release ? "Virtual Drip" : "Virtual Lock";
+  await record(
+    db,
+    id + "out",
+    release ? "B" : "A",
+    "DEBIT",
+    amount,
+    name,
+    "VAULT_TRANSFER",
+    now,
+    "virtual",
+  );
+  await record(
+    db,
+    id + "in",
+    release ? "A" : "B",
+    "CREDIT",
+    amount,
+    name,
+    "VAULT_TRANSFER",
+    now,
+    "virtual",
   );
 }
 export async function resolveItem(
@@ -627,6 +740,8 @@ export async function resolveItem(
 // the destination app only. Feedback and accounting happen on confirmation.
 export async function stagePayment(db: DB, p: PendingPayment) {
   const { config: c, queue, pending, balance } = await read(db);
+  if (c.account_mode === "SINGLE_ACCOUNT" && p.flowType !== "VAULT_SPEND")
+    throw Error("Virtual transfers stay inside Kosh.");
   if (!c.onboarding_complete || queue.some((q) => q.launched) || !p.id)
     throw Error("Review your pending payment first.");
   if (
@@ -761,6 +876,7 @@ export async function exportLedger(db: DB) {
       version: 1,
       exportedAt: new Date().toISOString(),
       currency: "INR",
+      account_mode: config.account_mode,
       accounts: { A: config.bankA_label, B: config.bankB_label },
       balance,
       transactions: rows,

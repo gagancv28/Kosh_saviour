@@ -1,6 +1,6 @@
 # Kosh
 
-A local ledger for everyday spending and a separate savings account. Built with Expo SDK 54 and TypeScript. A fresh installation has no balances, bank details or transactions.
+A local ledger for everyday spending and protected savings in one or two bank accounts. Built with Expo SDK 54 and TypeScript. A fresh installation has no balances, bank details or transactions.
 
 ## Start locally
 
@@ -18,13 +18,21 @@ Open [the standalone build](http://localhost:4175). Restart the server after reb
 
 ## First run
 
-1. Enter two bank names and two distinct UPI IDs you own. Expand **Opening balances · Optional** to enter today's balances. Blank amounts mean zero. You can also enter a monthly essentials baseline. New accounts start with a daily allowance of ₹0, so reminders stay paused until you configure **Drip & Rules**.
+1. Choose **One Account** and enter your bank name and UPI ID, or choose **Two Accounts** and enter two bank names and distinct UPI IDs you own. Expand **Opening balances · Optional** to enter today's balances. Blank amounts mean zero. You can also enter a monthly essentials baseline. New accounts start with a daily allowance of ₹0, so reminders stay paused until you configure **Drip & Rules**.
 2. Use **Add Credit / Bank SMS** or **Log Spend / Debit SMS** on Home. Enter an amount directly or paste an alert. Review the parsed merchant, amount and category before saving. Exclude transfers already recorded by Kosh.
-3. Adjust the proposed lock. Offline confirmation stores the choice and a local reminder on supported devices. Reconnect to review pending transfers. A credit never causes an automatic bank debit.
-4. In **Drip & Rules**, save changes to account details and the allowance. Drips fall due at 8 AM local time daily or on Mondays. The app queues one release when it next runs or resumes. Missed intervals do not accumulate. The release button requires a due item, available funds and connectivity. Resolve a pending release before changing its schedule.
+3. Adjust the proposed lock. In One Account mode, locking moves funds locally, even offline. In Two Accounts mode, offline confirmation stores the choice and a local reminder on supported devices. Reconnect to review pending transfers. A credit never causes an automatic bank debit.
+4. In **Drip & Rules**, save changes to account details and the allowance. Drips fall due at 8 AM local time daily or on Mondays. The app queues one release when it next runs or resumes. Missed intervals do not accumulate. The release button requires a due item and available funds. Only Two Accounts mode requires connectivity for releases. Resolve a pending release before changing its schedule.
 5. **Load Sample Demo Data** in setup or **Drip & Rules → Data Management** opens a separate sample database. Return to your own accounts from Data Management. A sample QR fills a form only.
 
-### Fund the Vault
+### Virtual Vault
+
+In **One Account** mode, enter the full bank balance and the portion to protect. For a ₹10,000 account with ₹3,000 protected, Kosh shows ₹7,000 Spendable. **Adjust** also expects the full bank balance. Kosh cannot prevent spending in other apps.
+
+**+ Top up → Move to Vault** and credit locks move money between local balances. Scheduled releases reverse the movement. Only credit split decisions train the model. **Vault UPI** still opens a payment app. Confirm a successful payment once to deduct it from Protected and the total.
+
+Change modes under **Drip & Rules → Your own accounts** and save. Existing ledgers default to Two Accounts. Switching preserves tracked balances without transferring money. Reconcile actual balances when switching. Review any in-progress UPI payment first. Returning to Two Accounts requires a distinct Vault UPI ID.
+
+### Fund the Vault with two accounts
 
 Choose **Home → + Top up → From Bank A** to review a transfer. Pick a UPI app, select your spending account there and verify the recipient. Only confirm in Kosh after checking the final status.
 

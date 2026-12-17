@@ -3,6 +3,7 @@ import { Pressable, View } from "react-native";
 import type { Treasury } from "../useTreasury";
 import {
   balanceDifference,
+  money,
   optionalAmount,
   rupees,
   SyncCategory,
@@ -19,14 +20,16 @@ export function BalanceSync({ m, close }: { m: Treasury; close: () => void }) {
   const actual = optionalAmount(value);
   const entered = !!value.trim();
   const valid = entered && (actual === 0 || validAmount(actual));
-  const diff = valid ? balanceDifference(actual, balance.A) : 0;
+  const single = config.account_mode === "SINGLE_ACCOUNT";
+  const tracked = single ? money(balance.A + balance.B) : balance.A;
+  const diff = valid ? balanceDifference(actual, tracked) : 0;
 
   async function update() {
     if (!diff || pending.current) return;
     pending.current = true;
     setSaving(true);
     try {
-      if (await m.reconcileBankA(balance.A, actual, category)) close();
+      if (await m.reconcileBankA(tracked, actual, category)) close();
     } finally {
       pending.current = false;
       setSaving(false);
@@ -36,12 +39,18 @@ export function BalanceSync({ m, close }: { m: Treasury; close: () => void }) {
   return (
     <>
       <T size={18} bold>
-        Tracked in Kosh: {rupees(balance.A)}
+        Tracked in Kosh: {rupees(tracked)}
       </T>
+      {single && (
+        <Hint>
+          Enter the full bank balance, including {rupees(balance.B)} protected
+          in your Virtual Vault.
+        </Hint>
+      )}
       <Field
         label={"Actual Balance in " + config.bankA_label + " (₹)"}
         keyboardType="decimal-pad"
-        placeholder={String(balance.A)}
+        placeholder={String(tracked)}
         value={value}
         editable={!saving}
         onChangeText={setValue}
@@ -69,6 +78,12 @@ export function BalanceSync({ m, close }: { m: Treasury; close: () => void }) {
                   rupees(diff) +
                   " will be added to Bank A"
                 : "Balances match. No adjustment needed."}
+          </T>
+        )}
+        {single && valid && actual < balance.B && (
+          <T color={amber}>
+            This uses all Spendable funds and reduces Protected by{" "}
+            {rupees(balanceDifference(balance.B, actual))}.
           </T>
         )}
         {diff < 0 && (

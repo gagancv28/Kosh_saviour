@@ -49,7 +49,9 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
   }, [!!m.chooser]);
   const source =
     p.flowType === "VAULT_SPEND"
-      ? "Pay from " + c.bankB_label + " (Vault)"
+      ? c.account_mode === "SINGLE_ACCOUNT"
+        ? "Pay from " + c.bankA_label + " · Virtual Vault"
+        : "Pay from " + c.bankB_label + " (Vault)"
       : p.flowType === "DRIP"
         ? "Release " + c.bankB_label + " → " + c.bankA_label
         : "Transfer " + c.bankA_label + " → " + c.bankB_label;
