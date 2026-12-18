@@ -1,3 +1,4 @@
+import { route, reference } from "../services/autoLedgerIngestor";
 import React, { useState } from "react";
 import {
   View,
@@ -95,6 +96,7 @@ export function Row({ t, c }: { t: Tx; c: Config }) {
                       ? "Impulse"
                       : "Essential")}
         </Hint>
+        {t.affects_balance === 0 && <Hint>History only</Hint>}
         {t.upi_app && (
           <View
             style={{
@@ -138,8 +140,9 @@ function Incoming({
     [busy, wait] = useState(false);
   const pending = React.useRef(false);
   const parsed = parseBankSms(sms);
+  const account = parsed ? route(m.data.config, sms, parsed.account) : "A";
   const amount = amountOf(value),
-    insufficient = !credit && amount > m.data.balance.A;
+    insufficient = !credit && amount > m.data.balance[account];
   const invalidSms = !!sms.trim() && parsed?.type !== type;
   const valid = validAmount(amount) && !insufficient && !invalidSms;
   function parse(text: string) {
@@ -163,6 +166,8 @@ function Incoming({
       if (
         await m.ingest({
           type,
+          account,
+          utr: reference(sms),
           amount,
           category,
           merchant: merchant.trim() || (credit ? "Credit" : "Expense"),
@@ -187,6 +192,14 @@ function Incoming({
         multiline
         style={{ minHeight: 78, textAlignVertical: "top" }}
       />
+      {parsed && (
+        <Hint>
+          Detected · Bank {account} ·{" "}
+          {account === "A"
+            ? m.data.config.bankA_label
+            : m.data.config.bankB_label}
+        </Hint>
+      )}
       {invalidSms && (
         <T color={amber}>
           No clear {credit ? "credit" : "debit"} detected. Check the alert or
@@ -201,7 +214,7 @@ function Incoming({
       />
       {insufficient && (
         <T color={amber}>
-          Insufficient spendable balance · {rupees(m.data.balance.A)} available
+          Insufficient balance · {rupees(m.data.balance[account])} available
         </T>
       )}
       <Field
@@ -230,7 +243,13 @@ function Incoming({
       )}
       {!!m.error && <T color={amber}>{m.error}</T>}
       <Button
-        title={credit ? "Add & calculate split" : "Save expense"}
+        title={
+          credit
+            ? account === "B"
+              ? "Add Vault credit"
+              : "Add & calculate split"
+            : "Save expense"
+        }
         disabled={!valid}
         primary
         busy={busy}
@@ -335,7 +354,7 @@ function Split({ m, q }: { m: Treasury; q: Item }) {
   return (
     <View style={[s.card, { borderColor: ink, gap: 15 }]}>
       <View style={s.between}>
-        <Label color={green}>{lock ? "Pending split" : "Drip due"}</Label>
+        <Label color={green}>{lock ? "Pending Smart Split" : "Drip due"}</Label>
         <T bold>{rupees(q.credit_amount)}</T>
       </View>
       {lock && (

@@ -1,3 +1,4 @@
+import { getInstalledUpiApps, isAvailable } from "../../modules/kosh-tracker";
 import React, { useState, useRef, useEffect } from "react";
 import {
   KeyboardAvoidingView,
@@ -40,6 +41,22 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
   const [selected, select] = useState<NamedApp | undefined>(
     () => apps.find((a) => a.name === c.last_upi_app)?.name,
   );
+  const [installed, detect] = useState<string[] | null>(null),
+    [more, expand] = useState(false);
+  useEffect(() => {
+    if (isAvailable())
+      void getInstalledUpiApps()
+        .then(detect)
+        .catch(() => detect(null));
+  }, []);
+  const visibleApps = installed
+    ? [
+        ...apps.filter((a) => installed.includes(a.pkg)),
+        ...(more || !installed.length
+          ? apps.filter((a) => !installed.includes(a.pkg))
+          : []),
+      ]
+    : apps;
   const [utr, setUtr] = useState(""),
     [feedback, setFeedback] = useState("");
   const scroll = useRef<ScrollView>(null);
@@ -224,7 +241,7 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
                     rowGap: 10,
                   }}
                 >
-                  {apps.map((a) => {
+                  {visibleApps.map((a) => {
                     const last = c.last_upi_app === a.name;
                     const active = !merchant && selected === a.name;
                     return (
@@ -254,11 +271,27 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
                           {a.name}
                         </T>
                         {active && <Label color={green}>Selected</Label>}
+                        {installed?.includes(a.pkg) && (
+                          <Label color={green}>Installed</Label>
+                        )}
                         {last && <Label color={green}>LAST USED</Label>}
                       </Pressable>
                     );
                   })}
                 </View>
+                {installed &&
+                  installed.length > 0 &&
+                  installed.length < apps.length && (
+                    <Button
+                      title={more ? "Show installed only" : "Show more apps"}
+                      onPress={() => expand(!more)}
+                    />
+                  )}
+                {installed?.length === 0 && (
+                  <Hint>
+                    No supported apps detected. Copy the UPI ID to pay manually.
+                  </Hint>
+                )}
                 {merchant && c.last_upi_app === "Any UPI App" && (
                   <Label color={green}>Last used · Default picker</Label>
                 )}
@@ -274,7 +307,10 @@ export function UpiAppChooserModal({ m }: { m: Treasury }) {
                     <Button
                       primary
                       busy={m.busy}
-                      disabled={!selected}
+                      disabled={
+                        !selected ||
+                        !visibleApps.some((a) => a.name === selected)
+                      }
                       title="Copy UPI ID & Open App"
                       onPress={() => selected && m.handoff(selected)}
                     />

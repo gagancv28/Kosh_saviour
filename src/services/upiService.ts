@@ -206,11 +206,14 @@ export function startWebCopy(
   return record;
 }
 export async function openAppHome(name: NamedApp) {
-  const { Platform, NativeModules } =
-    require("react-native") as typeof import("react-native");
+  const { Platform } = require("react-native") as typeof import("react-native");
   const app = apps.find((a) => a.name === name)!;
-  if (Platform.OS === "android" && NativeModules.UpiLauncher?.openHome) {
-    await NativeModules.UpiLauncher.openHome(app.pkg);
+  const launcher =
+    Platform.OS === "android"
+      ? require("../../modules/kosh-tracker").native
+      : null;
+  if (launcher) {
+    await launcher.openHome(app.pkg);
   } else if (Platform.OS === "web") {
     window.location.href = webHomeLink(name);
   } else {
@@ -223,15 +226,17 @@ export async function openAppHome(name: NamedApp) {
   }
 }
 export async function launchUpi(p: PendingPayment) {
-  const { Platform, NativeModules } =
-    require("react-native") as typeof import("react-native");
+  const { Platform } = require("react-native") as typeof import("react-native");
   const app = apps.find((a) => a.name === p.selectedApp);
   const web = Platform.OS === "web";
   const androidWeb = web && /Android/i.test(navigator.userAgent);
   const uri = appUri(p, p.selectedApp, androidWeb);
   if (app && !app.scheme && !androidWeb) {
-    if (Platform.OS === "android" && NativeModules.UpiLauncher)
-      return NativeModules.UpiLauncher.open(uri, app.pkg);
+    const launcher =
+      Platform.OS === "android"
+        ? require("../../modules/kosh-tracker").native
+        : null;
+    if (launcher) return launcher.open(uri, app.pkg);
     throw Error(
       "Direct selection needs Android. Use the default picker or copy the UPI ID.",
     );

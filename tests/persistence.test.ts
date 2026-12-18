@@ -568,3 +568,211 @@ test("existing accounts migrate to two-account mode and unstarted splits follow 
   );
   await db.closeAsync();
 });
+
+import {
+  parseAlert,
+  parseStatement,
+  ingestAlerts,
+  postBatch,
+  duplicates,
+  RawAlertEvent,
+} from "../src/services/autoLedgerIngestor";
+
+test("manual spend, live alerts and queued splits survive a cold restart exactly once", async () => {
+  let db = await ledger("alerts-live");
+  await setup(db, 1000, 600);
+  const run = (f: () => Promise<void>) => db.withTransactionAsync(f);
+  const initial = await store.read(db);
+  assert.equal(initial.config.auto_notif_enabled, 0);
+  assert.equal(initial.config.auto_sms_enabled, 0);
+  await run(async () => {
+    await store.saveConfig(
+      db,
+      {
+        ...initial.config,
+        bankA_last4: "0041",
+        bankB_last4: "9034",
+        bankB_label: "Axis",
+      },
+      0,
+      0,
+    );
+    await store.ingest(
+      db,
+      {
+        type: "DEBIT",
+        merchant: "Mess",
+        amount: 100.01,
+        category: "ESSENTIAL",
+      },
+      false,
+    );
+    await db.runAsync(
+      "UPDATE user_config SET auto_sms_enabled=1,auto_notif_enabled=1",
+    );
+  });
+  const at = Date.now();
+  const alerts: RawAlertEvent[] = [
+    {
+      id: "sms:1",
+      source: "AUTO_SMS",
+      text: "HDFC a/c XX0041 debited INR 51 at ZOMATO UPI Ref 123456789012",
+      at,
+    },
+    {
+      id: "n:1",
+      source: "AUTO_NOTIF",
+      text: "Sent ₹51 to Zomato",
+      at: at + 120000,
+    },
+    {
+      id: "sms:2",
+      source: "AUTO_SMS",
+      text: "INR 51 debited at Zomato UTR 123456789012",
+      at: at + 170000,
+    },
+    {
+      id: "sms:3",
+      source: "AUTO_SMS",
+      text: "Rs. 25 debited from A/C **9034 at Metro",
+      at,
+    },
+    {
+      id: "sms:4",
+      source: "AUTO_SMS",
+      text: "Rs 250.10 credited to A/C XXX0041 from Client",
+      at,
+    },
+    {
+      id: "n:2",
+      source: "AUTO_NOTIF",
+      text: "Axis Bank received ₹20 from Sam",
+      at,
+    },
+    {
+      id: "n:3",
+      source: "AUTO_NOTIF",
+      text: "OTP 111111 to send ₹120. Paid ₹120",
+      at,
+    },
+  ];
+  await run(async () => {
+    const result = await ingestAlerts(db, alerts, false);
+    assert.equal(result.count, 4);
+    assert.equal(result.ack.length, alerts.length);
+  });
+  await db.closeAsync();
+  db = await ledger("alerts-live");
+  await run(async () => {
+    assert.equal((await ingestAlerts(db, alerts, true)).count, 0);
+  });
+  const state = await store.read(db);
+  assert.deepEqual(state.balance, { A: 1099.09, B: 595 });
+  assert.equal(state.rows.filter((t) => t.type === "DEBIT").length, 3);
+  assert.equal(state.rows.find((t) => t.id === "sms:1")?.category, "IMPULSE");
+  assert.equal(state.rows.find((t) => t.id === "sms:1")?.utr, "123456789012");
+  assert.equal(state.rows.find((t) => t.id === "sms:3")?.account, "B");
+  assert.equal(state.queue.length, 1);
+  assert.equal(state.queue[0].id, "sms:4");
+  assert.equal(state.config.last_auto_event_at, new Date(at).toISOString());
+  await db.closeAsync();
+});
+test("statement-only imports preserve balances, quoted CSV fields, UTRs and category edits", async () => {
+  let db = await ledger("imports");
+  await setup(db, 400, 500);
+  const config = { ...(await store.read(db)).config, bankB_last4: "9034" };
+  const csv =
+    'Date,Narration,Withdrawal Amt.,Deposit Amt.,Account,Reference\n18/12/2026,"Rent, room 2","1,250.01",,XX9034,012345678901\n2026-12-16,Interest,,50,XX1122,\ninvalid,Transfer,,22,,';
+  const { items, skipped } = parseStatement(config, csv);
+  assert.equal(skipped, 1);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].merchant, "Rent, room 2");
+  assert.equal(items[0].account, "B");
+  assert.equal(items[0].utr, "012345678901");
+  items[0].category = "ESSENTIAL";
+  await db.withTransactionAsync(async () => {
+    assert.equal((await postBatch(db, items, false, false)).count, 2);
+  });
+  await db.closeAsync();
+  db = await ledger("imports");
+  const state = await store.read(db);
+  assert.deepEqual(state.balance, { A: 400, B: 500 });
+  assert.equal(
+    state.rows.find((t) => t.id === items[0].id)?.category,
+    "ESSENTIAL",
+  );
+  assert.deepEqual(duplicates(parseStatement(config, csv).items, state), [
+    "Duplicate",
+    "Duplicate",
+  ]);
+  const adjusted = parseStatement(
+    config,
+    "Date,Description,Debit,Credit\n18-Dec-2026,Tea,20.15,\n18-Dec-2026,Pay,,100",
+  );
+  await db.withTransactionAsync(async () => {
+    await postBatch(db, adjusted.items, true, false);
+  });
+  const sms = parseAlert(
+    config,
+    "A/c XX9034 debited Rs 10 at Metro on 12-12-26",
+  )!;
+  assert.equal(new Date(sms.timestamp).getFullYear(), 2026);
+  await db.withTransactionAsync(async () => {
+    assert.equal(
+      (await postBatch(db, [sms, { ...sms, id: "duplicate" }], true, true))
+        .count,
+      1,
+    );
+  });
+  const saved = await store.read(db);
+  assert.deepEqual(saved.balance, { A: 479.85, B: 490 });
+  assert.equal(saved.queue.length, 0);
+  for (const word of [
+    "OTP",
+    "one time password",
+    "verification code",
+    "CVV",
+    "do not share",
+    "login code",
+  ])
+    assert.equal(parseAlert(config, word + " paid ₹50"), null);
+  assert.equal(parseAlert(config, "Available balance is INR 500"), null);
+  await db.closeAsync();
+});
+test("pending handoffs defer alerts until confirmation and self transfers never double post", async () => {
+  const db = await ledger("alert-pending");
+  await setup(db, 1000, 500);
+  const at = Date.now();
+  const alert: RawAlertEvent = {
+    id: "received",
+    source: "AUTO_SMS",
+    text: "Rs 100 credited to A/c XX9034",
+    at,
+  };
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      "UPDATE user_config SET auto_sms_enabled=1,bankB_last4='9034'",
+    );
+    await store.stagePayment(db, {
+      id: "fund",
+      amount: 100,
+      flowType: "VAULT_TRANSFER",
+      category: "VAULT_TRANSFER",
+      selectedApp: "PhonePe",
+      payeeName: "Second",
+      payeeUpiId: fixture.bankB_upi_id,
+      createdAt: at,
+    });
+    assert.deepEqual((await ingestAlerts(db, [alert], true)).ack, []);
+    await store.finishPayment(db, "fund", true);
+    const result = await ingestAlerts(
+      db,
+      [alert, { ...alert, id: "sent", text: "Rs 100 debited from A/c XX1234" }],
+      true,
+    );
+    assert.equal(result.count, 0);
+    assert.equal(result.ack.length, 2);
+  });
+  assert.deepEqual((await store.read(db)).balance, { A: 900, B: 600 });
+  await db.closeAsync();
+});

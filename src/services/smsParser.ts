@@ -1,7 +1,19 @@
 import { Category, validAmount } from "../types";
+export const unsafeAlert =
+  /\b(?:otp|one[ -]?time[ -]?(?:password|code|pin)|verification code|cvv|do not share|login code|never share|cashback offer|win up to|pre.approved|discount offer)\b/i;
+export function classifySpend(merchant: string): Category {
+  return /zomato|swiggy|shopping|amazon|myntra|blinkit|zepto|flipkart/i.test(
+    merchant,
+  )
+    ? "IMPULSE"
+    : /rent|broadband|subscription|electricity|netflix/i.test(merchant)
+      ? "RECURRING_BILL"
+      : "ESSENTIAL";
+}
 export function parseBankSms(text: string) {
   const s = text.replace(/\s+/g, " ").trim();
   if (
+    unsafeAlert.test(s) ||
     /\b(otp|failed|declined|unsuccessful|pending|will be|requested|due on|credit limit|reversed)\b/i.test(
       s,
     )
@@ -26,7 +38,7 @@ export function parseBankSms(text: string) {
     /\b(HDFC|ICICI|SBI|Axis|Kotak|PNB|YES|IDFC FIRST|BOB|Canara)\b/i,
   )?.[1];
   const account = s.match(
-    /(?:a\/?c|account|card)\s*(?:no\.?|ending)?\s*[:\-]?\s*[x*]*(\d{3,})/i,
+    /(?:a\/?c|account|card)\s*(?:no\.?|ending(?: in)?)?\s*[:\-]?\s*[x*]*(\d{3,})/i,
   )?.[1];
   const merchant =
     s
@@ -39,12 +51,6 @@ export function parseBankSms(text: string) {
       .replace(/\.$/, "") ||
     bank ||
     "Bank alert";
-  const category: Category = /zomato|swiggy|shopping|amazon|myntra/i.test(
-    merchant,
-  )
-    ? "IMPULSE"
-    : /rent|broadband|subscription/i.test(merchant)
-      ? "RECURRING_BILL"
-      : "ESSENTIAL";
+  const category = classifySpend(merchant);
   return { type, amount, merchant, bank, account, category };
 }

@@ -9,11 +9,36 @@
       "package": "in.kosh.treasury",
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
-        "android.permission.SYSTEM_ALERT_WINDOW"
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ],
+      "versionCode": 1,
+      "edgeToEdgeEnabled": true,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/mark.png",
+        "backgroundColor": "#F7F6F2"
+      },
+      "permissions": [
+        "android.permission.RECEIVE_SMS",
+        "android.permission.READ_SMS",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT",
+        "android.permission.CAMERA"
       ]
     },
-    "ios": { "bundleIdentifier": "in.kosh.treasury" },
+    "ios": {
+      "bundleIdentifier": "in.kosh.treasury"
+    },
     "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F7F6F2",
+          "image": "./assets/mark.png",
+          "imageWidth": 180
+        }
+      ],
       "expo-sqlite",
       "expo-notifications",
       [
@@ -40,6 +65,33 @@
       ],
       "./plugins/bankAlerts.js"
     ],
-    "updates": { "enabled": false }
+    "updates": {
+      "enabled": false
+    },
+    "icon": "./assets/icon.png",
+    "backgroundColor": "#F7F6F2",
+    "androidStatusBar": {
+      "backgroundColor": "#F7F6F2",
+      "barStyle": "dark-content"
+    },
+    "androidNavigationBar": {
+      "backgroundColor": "#F7F6F2",
+      "barStyle": "dark-content"
+    },
+    "web": {
+      "bundler": "metro",
+      "name": "Kosh",
+      "shortName": "Kosh",
+      "themeColor": "#0F766E",
+      "backgroundColor": "#F7F6F2",
+      "display": "standalone",
+      "favicon": "./public/kosh-192.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "840bcf35-8213-47c8-860c-e7b4c4fd7153"
+      }
+    },
+    "owner": "gagancv28"
   }
 }

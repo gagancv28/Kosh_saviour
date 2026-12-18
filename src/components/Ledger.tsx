@@ -1,3 +1,4 @@
+import { ImportLedger } from "./ImportLedger";
 import React, { useState } from "react";
 import { View } from "react-native";
 import { analyzeExpenditure, realizedSaveRatio } from "../ml/adaptiveSplitter";
@@ -6,6 +7,7 @@ import { rupees } from "../types";
 import { Row } from "./Home";
 import { T, s, green, Label, Choices, Hint, Button } from "./ui";
 export function Ledger({ m }: { m: Treasury }) {
+  const [importing, setImporting] = useState(false);
   const [filter, select] = useState("All"),
     [limit, more] = useState(30);
   const { rows, weights: w } = m.data,
@@ -68,6 +70,23 @@ export function Ledger({ m }: { m: Treasury }) {
           </Hint>
         )}
       </View>
+      <Button
+        title="Import SMS / Statement"
+        onPress={() => {
+          m.setError("");
+          setImporting(true);
+        }}
+      />
+      {importing && (
+        <ImportLedger
+          m={m}
+          close={() => {
+            setImporting(false);
+            select("All");
+            more(30);
+          }}
+        />
+      )}
       <Choices
         options={["All", "Credit", "Debit"]}
         value={filter}

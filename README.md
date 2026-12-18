@@ -16,6 +16,22 @@ npm run serve:web
 
 Open [the standalone build](http://localhost:4175). Restart the server after rebuilding. Run `npm start` for Metro, `npm run android` for an Android development build or `npm run ios` on macOS with Xcode. Native installation requires the platform SDK. Use development or standalone builds for native plugins, camera access, app lock and notification testing.
 
+## Android APK and web install
+
+The Android package is **in.kosh.treasury**. Install dependencies with npm ci, use npx eas-cli@latest login for your authorized Expo account, then start the preview build.
+
+```sh
+npx eas-cli@latest build --platform android --profile preview
+```
+
+Install the signed APK from the completed EAS build page. Use the same signing key for updates. The development profile includes the dev client and production generates a Play Store bundle. The native Android project is generated at prebuild. Keep modules/kosh-tracker/android in Git. Check native discovery with npx expo-modules-autolinking resolve --platform android.
+
+On Vercel, deploy the output of npm run build:web over HTTPS and use the browser's Install or Add to Home Screen action. The manifest supplies Kosh icons, colours and standalone display. Background Android integration is unavailable on the web, iOS and Expo Go.
+
+## Ledger imports
+
+Use **Ledger → Import SMS / Statement**. Separate pasted alerts with blank lines. Dates without a bank timestamp use the import time. Select a CSV with Date, Description/Narration/Merchant, Debit/Withdrawal and/or Credit/Deposit. Check accounts, categories and excluded duplicates before saving. SMS imports update balances. CSV rows default to history only, so enable the balance checkbox only when those transactions are absent from your current totals. Imports never queue credit locks.
+
 ## First run
 
 1. Choose **One Account** and enter your bank name and UPI ID, or choose **Two Accounts** and enter two bank names and distinct UPI IDs you own. Expand **Opening balances · Optional** to enter today's balances. Blank amounts mean zero. You can also enter a monthly essentials baseline. New accounts start with a daily allowance of ₹0, so reminders stay paused until you configure **Drip & Rules**.
@@ -42,7 +58,7 @@ Choose **Home → + Top up → From Bank A** to review a transfer. Pick a UPI ap
 
 Open **Vault UPI → Scan QR**. Keep all four corners inside the guide. Use zoom for a small code, or try Flash if the camera supports it. Browser camera access needs HTTPS or localhost. **Upload QR Image** and the two sample merchants work without camera permission. Kosh decodes images locally. Check the payee, amount and category before approving a payment.
 
-Rebuild existing native development clients after installing the new Expo modules. For a device check, try a dim printed code, an inverted phone screenshot and a non-payment QR. The first two should fill the form once each. The last should leave the scanner open. With app lock enabled, also test returning from the Android photo picker and unlocking Kosh.
+Rebuild existing native development clients after installing the new Expo modules. For a device check, try a dim printed code, an inverted phone screenshot and a non-payment QR. The first two should fill the form once each. The last should leave the scanner open. With app lock enabled, also test returning from the Android photo picker without a new lock prompt.
 
 ## Storage and privacy
 
@@ -51,7 +67,9 @@ Rebuild existing native development clients after installing the new Expo module
 - No ledger sync or remote backup is provided. Browser data can be cleared or evicted. Private browsing, device loss, uninstalling the app or removing its data can destroy the ledger. An offline native app works without Metro once built. The static web page needs a network connection for a cold page load.
 - **Export My Ledger (JSON)** includes the active ledger, transfer destinations, balances and model weights. Keep it private. **Reset All App Data** confirms deletion of both ledgers, pending items, model history and lock settings. It cannot remove external exports, OS-managed passkeys or bank records. Close other tabs first.
 - App Lock protects startup, reload and manual Lock now. Switching apps or tabs leaves the session unlocked. No additional database encryption is applied. The web fallback for missing platform authentication is for previews. Keep the device itself secure. Notification previews can display amounts.
-- Android notification access is optional. Use a trusted package and your primary account suffix. The native listener temporarily buffers matching credit notifications in private preferences. The app processes them on resume and during foreground checks. Revoke access in system settings to disable the listener. iOS and web support manual entry. Alert wording and duplicate notifications can cause errors. Reconcile the ledger with bank statements.
+- Android tracking is opt-in under **Drip & Rules** in the personal ledger. Save account endings first. A suffix match takes priority over a bank name, and ambiguous alerts default to A. SMS and notification access are separate. Grant only the access you need. Kosh listens for incoming events and does not scan inbox history. Candidate text is buffered in private preferences until the SQLite transaction commits. Switching to demo suspends capture. Reset removes the queue.
+- Android, your installer or device management policy may restrict SMS or notification access. On a trusted sideloaded build, check App Info and system notification access. Force-stop and manufacturer battery settings may interrupt capture. If unavailable, use Ledger import. No background payment is initiated.
+- Bank A auto-credits queue a suggested split. Bank B credits and debits post to the matched account. Review amounts against bank history. Same-account alerts of the same amount and direction within two minutes are treated as duplicates, so two genuine identical purchases close together can be missed. An alert cannot prove a transfer succeeded. Confirm final status with your bank.
 
 ## Balances and model
 

@@ -2,8 +2,6 @@ const {
   withAndroidManifest,
   withMainApplication,
 } = require("expo/config-plugins");
-const fs = require("fs"),
-  path = require("path");
 module.exports = (config) => {
   withAndroidManifest(config, (c) => {
     const manifest = c.modResults.manifest;
@@ -20,18 +18,28 @@ module.exports = (config) => {
       if (!packages.some((p) => p.$["android:name"] === name))
         packages.push({ $: { "android:name": name } });
     }
+    const intents = (queries[0].intent ??= []);
+    if (
+      !intents.some((i) => i.data?.some((d) => d.$["android:scheme"] === "upi"))
+    )
+      intents.push({
+        action: [{ $: { "android:name": "android.intent.action.VIEW" } }],
+        data: [{ $: { "android:scheme": "upi" } }],
+      });
     const app = c.modResults.manifest.application[0];
     app.$["android:allowBackup"] = "false";
     app.service = (app.service || []).filter(
-      (x) => x.$["android:name"] !== "kosh.alerts.BankListener",
+      (x) =>
+        x.$["android:name"] !== "kosh.alerts.BankListener" &&
+        x.$["android:name"] !== "kosh.tracker.BankListener",
     );
     app.service.push({
       $: {
-        "android:name": "kosh.alerts.BankListener",
+        "android:name": "kosh.tracker.BankListener",
         "android:permission":
           "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
         "android:exported": "false",
-        "android:label": "Kosh bank credits",
+        "android:label": "Kosh bank alerts",
       },
       "intent-filter": [
         {
@@ -46,26 +54,31 @@ module.exports = (config) => {
         },
       ],
     });
+    app.receiver = (app.receiver || []).filter(
+      (r) => r.$["android:name"] !== "kosh.tracker.SmsReceiver",
+    );
+    app.receiver.push({
+      $: {
+        "android:name": "kosh.tracker.SmsReceiver",
+        "android:exported": "true",
+        "android:permission": "android.permission.BROADCAST_SMS",
+      },
+      "intent-filter": [
+        {
+          action: [
+            {
+              $: { "android:name": "android.provider.Telephony.SMS_RECEIVED" },
+            },
+          ],
+        },
+      ],
+    });
     return c;
   });
   return withMainApplication(config, (c) => {
-    let src = c.modResults.contents;
-    if (!src.includes("kosh.alerts.BankPackage()"))
-      src = src.replace(
-        /PackageList\(this\).packages.apply\s*\{/,
-        "$&\n              add(kosh.alerts.BankPackage())",
-      );
-    if (!src.includes("kosh.alerts.BankPackage()"))
-      throw Error("Missing React package list");
-    c.modResults.contents = src;
-    const dir = path.join(
-      c.modRequest.platformProjectRoot,
-      "app/src/main/java/kosh/alerts",
-    );
-    fs.mkdirSync(dir, { recursive: true });
-    fs.copyFileSync(
-      path.join(__dirname, "BankListener.kt"),
-      path.join(dir, "BankListener.kt"),
+    c.modResults.contents = c.modResults.contents.replace(
+      "add(kosh.alerts.BankPackage())",
+      "",
     );
     return c;
   });

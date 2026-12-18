@@ -158,12 +158,41 @@ export async function initialize(db: DB, demo: boolean) {
       await db.execAsync(
         "ALTER TABLE user_config ADD COLUMN monthly_essentials REAL NOT NULL DEFAULT 0",
       );
+    for (const [key, type] of Object.entries({
+      bankA_last4: "TEXT NOT NULL DEFAULT ''",
+      bankB_last4: "TEXT NOT NULL DEFAULT ''",
+      auto_sms_enabled: "INTEGER NOT NULL DEFAULT 0",
+      auto_notif_enabled: "INTEGER NOT NULL DEFAULT 0",
+      last_auto_event_at: "TEXT",
+      last_auto_label: "TEXT",
+    })) {
+      if (!columns.some((c) => c.name === key)) {
+        await db.execAsync(
+          "ALTER TABLE user_config ADD COLUMN " + key + " " + type,
+        );
+        if (key === "bankA_last4")
+          await db.execAsync(
+            "UPDATE user_config SET bankA_last4=account_suffix WHERE account_suffix GLOB '[0-9][0-9][0-9][0-9]'",
+          );
+      }
+    }
+    const txColumns = await db.getAllAsync<{ name: string }>(
+      "PRAGMA table_info(transactions)",
+    );
+    if (!txColumns.some((c) => c.name === "fingerprint"))
+      await db.execAsync(
+        "ALTER TABLE transactions ADD COLUMN fingerprint TEXT",
+      );
+    if (!txColumns.some((c) => c.name === "affects_balance"))
+      await db.execAsync(
+        "DROP TRIGGER IF EXISTS post_balance; ALTER TABLE transactions ADD COLUMN affects_balance INTEGER NOT NULL DEFAULT 1",
+      );
     // Rebuild once for existing ledgers. Keep amounts in integer paise thereafter.
     await db.execAsync(`
     CREATE TABLE IF NOT EXISTS balances(account TEXT PRIMARY KEY, paise INTEGER NOT NULL);
-    INSERT OR IGNORE INTO balances SELECT 'A',COALESCE(SUM(ROUND(amount*100)*CASE type WHEN 'CREDIT' THEN 1 ELSE -1 END),0) FROM transactions WHERE account='A';
-    INSERT OR IGNORE INTO balances SELECT 'B',COALESCE(SUM(ROUND(amount*100)*CASE type WHEN 'CREDIT' THEN 1 ELSE -1 END),0) FROM transactions WHERE account='B';
-    CREATE TRIGGER IF NOT EXISTS post_balance AFTER INSERT ON transactions BEGIN
+    INSERT OR IGNORE INTO balances SELECT 'A',COALESCE(SUM(ROUND(amount*100)*CASE type WHEN 'CREDIT' THEN 1 ELSE -1 END),0) FROM transactions WHERE affects_balance=1 AND account='A';
+    INSERT OR IGNORE INTO balances SELECT 'B',COALESCE(SUM(ROUND(amount*100)*CASE type WHEN 'CREDIT' THEN 1 ELSE -1 END),0) FROM transactions WHERE affects_balance=1 AND account='B';
+    CREATE TRIGGER IF NOT EXISTS post_balance AFTER INSERT ON transactions WHEN NEW.affects_balance=1 BEGIN
     UPDATE balances SET paise=paise+ROUND(NEW.amount*100)*CASE NEW.type WHEN 'CREDIT' THEN 1 ELSE -1 END WHERE account=NEW.account;
     END;
     `);
@@ -222,11 +251,14 @@ export async function saveConfig(db: DB, c: Config, a: number, b: number) {
         ? "Check your bank name, UPI ID and amounts."
         : "Check account labels, two distinct UPI IDs and amounts.",
     );
+  if (single) c = { ...c, bankB_last4: "" };
   if (
-    c.alerts_package &&
-    (!/^[\w.]+$/.test(c.alerts_package) || !/^\d{4}$/.test(c.account_suffix))
+    [c.bankA_last4, c.bankB_last4].some((v) => v && !/^\d{4}$/.test(v)) ||
+    (c.bankA_last4 && c.bankA_last4 === c.bankB_last4)
   )
-    throw Error("Enter an Android package name and four account digits.");
+    throw Error(
+      "Use different four-digit account endings or leave them blank.",
+    );
   const { config: old, queue, pending } = await read(db);
   if (
     queue.some((q) => q.kind === "DRIP") &&
@@ -286,7 +318,9 @@ export async function saveConfig(db: DB, c: Config, a: number, b: number) {
       );
   }
   await db.runAsync(
-    "UPDATE user_config SET account_mode=?,bankA_label=?,bankB_label=?,bankA_upi_id=?,bankB_upi_id=?,drip_mode=?,drip_amount=?,onboarding_complete=1,next_drip=?,alerts_package=?,account_suffix=?,monthly_essentials=?",
+    "UPDATE user_config SET bankA_last4=?,bankB_last4=?,account_mode=?,bankA_label=?,bankB_label=?,bankA_upi_id=?,bankB_upi_id=?,drip_mode=?,drip_amount=?,onboarding_complete=1,next_drip=?,alerts_package=?,account_suffix=?,monthly_essentials=?",
+    c.bankA_last4,
+    c.bankB_last4,
     c.account_mode,
     c.bankA_label,
     c.bankB_label,
@@ -458,8 +492,24 @@ export async function ingest(
   if (await db.getFirstAsync("SELECT id FROM transactions WHERE id=?", id))
     return;
   const { config, rows, weights, balance } = await read(db);
-  if (t.type === "DEBIT" && t.amount > balance.A)
-    throw Error("Insufficient spendable balance");
+  const target =
+    typeof text !== "string" &&
+    text.account === "B" &&
+    config.account_mode === "TWO_ACCOUNT"
+      ? "B"
+      : "A";
+  const utr = typeof text === "string" ? null : text.utr;
+  if (
+    utr &&
+    (await db.getFirstAsync("SELECT id FROM transactions WHERE utr=?", utr))
+  )
+    throw Error("This UTR is already in your ledger.");
+  if (t.type === "DEBIT" && t.amount > balance[target])
+    throw Error(
+      target === "A"
+        ? "Insufficient spendable balance"
+        : "Insufficient Vault balance",
+    );
   if (!config.onboarding_complete) throw Error("Complete account setup first.");
   if (
     automatic &&
@@ -479,7 +529,7 @@ export async function ingest(
   await record(
     db,
     id,
-    "A",
+    target,
     t.type,
     t.amount,
     t.merchant,
@@ -487,27 +537,38 @@ export async function ingest(
     at,
     automatic ? "alert" : "manual",
   );
-  if (t.type === "CREDIT") {
-    const p = predictSavingsSplit(
-      t.amount,
-      rows,
-      weights,
-      Date.now(),
-      config.monthly_essentials,
-    );
-    await enqueue(
-      db,
-      id,
-      "LOCK",
-      p.lockInBankB,
-      config.bankB_upi_id,
-      online,
-      t.amount,
-      p.reasoningBullets.join("\n"),
-      p.confidenceScore,
-    );
+  if (utr)
+    await db.runAsync("UPDATE transactions SET utr=? WHERE id=?", utr, id);
+  if (target === "A" && t.type === "CREDIT") {
+    await queueCredit(db, id, t.amount, online, { rows, weights, config });
     return t.amount;
   }
+}
+export async function queueCredit(
+  db: DB,
+  id: string,
+  amount: number,
+  online: boolean,
+  { rows, weights, config }: Pick<Data, "rows" | "weights" | "config">,
+) {
+  const p = predictSavingsSplit(
+    amount,
+    rows,
+    weights,
+    Date.now(),
+    config.monthly_essentials,
+  );
+  await enqueue(
+    db,
+    id,
+    "LOCK",
+    p.lockInBankB,
+    config.bankB_upi_id,
+    online,
+    amount,
+    p.reasoningBullets.join("\n"),
+    p.confidenceScore,
+  );
 }
 export async function sync(db: DB, online: boolean, now = Date.now()) {
   const { config: c, queue } = await read(db);

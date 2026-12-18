@@ -270,6 +270,7 @@ export function Setup({ m }: { m: Treasury }) {
                 {(["A", "B"] as const).map((k) => {
                   if (single && k === "B") return null;
                   const name = k === "A" ? "bankA_label" : "bankB_label",
+                    digits = k === "A" ? "bankA_last4" : "bankB_last4",
                     upi = k === "A" ? "bankA_upi_id" : "bankB_upi_id";
                   return (
                     <View key={k} style={{ gap: 10 }}>
@@ -288,6 +289,13 @@ export function Setup({ m }: { m: Treasury }) {
                         label={"Bank " + k + " UPI ID"}
                         value={c[upi]}
                         onChangeText={(x) => set({ ...c, [upi]: x })}
+                      />
+                      <Field
+                        label="Last 4 digits of account · Optional"
+                        keyboardType="number-pad"
+                        maxLength={4}
+                        value={c[digits]}
+                        onChangeText={(x) => set({ ...c, [digits]: x })}
                       />
                     </View>
                   );

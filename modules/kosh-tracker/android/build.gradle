@@ -1,0 +1,10 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'kosh.tracker'
+version = '1.0.0'
+android {
+  namespace "kosh.tracker"
+  defaultConfig { versionName '1.0.0' }
+}

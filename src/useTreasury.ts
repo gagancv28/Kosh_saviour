@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { NativeModules, AppState, Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 import {
   Payment,
   AppName,
@@ -24,7 +24,13 @@ import {
   notifyCredit,
   scheduleDrip,
 } from "./services/offlineSyncManager";
-const alerts = NativeModules.BankAlerts;
+import * as tracker from "../modules/kosh-tracker";
+import {
+  ingestAlerts,
+  postBatch,
+  Candidate,
+} from "./services/autoLedgerIngestor";
+const alerts = tracker.native;
 type Work = (d: SQLiteDatabase) => Promise<unknown>;
 export function useTreasury() {
   // Keep only the picker URI in memory until the Vault tab resumes.
@@ -99,12 +105,15 @@ export function useTreasury() {
     ref.current = next;
     profile.current = sample;
     alerts?.configure(
-      sample ? "" : c.alerts_package,
-      sample ? "" : c.account_suffix,
+      !sample && !!c.auto_sms_enabled,
+      !sample && !!c.auto_notif_enabled,
+      false,
     );
     setDemo(sample);
     set(state);
     go(0);
+    if (alerts && !sample && c.onboarding_complete)
+      void syncAlerts().catch(() => {});
   }
   function dispatch(work: Work) {
     if (switching.current) return Promise.resolve(false);
@@ -125,21 +134,39 @@ export function useTreasury() {
         c = (await d.getFirstAsync<Config>("SELECT * FROM user_config"))!;
       if (c.drip_amount && Date.now() >= c.next_drip)
         await transaction(async () => {});
-      if (profile.current || !c.alerts_package || !alerts) return;
-      const batch = JSON.parse(await alerts.pending()) as Record<
-        string,
-        string
-      >;
-      for (const [id, json] of Object.entries(batch)) {
-        const { text, at } = JSON.parse(json);
-        let n: number | undefined;
-        await transaction(async (d) => {
-          n = await db.ingest(d, text, net.current, id, true, at);
-        });
-        alerts.ack(id);
-        if (n && !net.current) void notifyCredit(n).catch(() => {});
-      }
     }).catch(() => {});
+  }
+  function syncAlerts() {
+    let count = 0;
+    return run(async () => {
+      if (!alerts || !ref.current || profile.current) return;
+      const events = await tracker.drainPendingEvents();
+      if (!events.length) return;
+      let ack: string[] = [];
+      await transaction(async (d) => {
+        const result = await ingestAlerts(d, events, net.current);
+        count = result.count;
+        ack = result.ack;
+      });
+      if (ack.length) await alerts.ack(ack);
+    }).then(() => count);
+  }
+  async function setTracking(kind: "sms" | "notif", enabled: boolean) {
+    if (!alerts || demo) return false;
+    let sms = false,
+      notif = false;
+    const ok = await dispatch(async (d) => {
+      const column = kind === "sms" ? "auto_sms_enabled" : "auto_notif_enabled";
+      await d.runAsync(
+        "UPDATE user_config SET " + column + "=?",
+        Number(enabled),
+      );
+      const { config } = await db.read(d);
+      sms = !!config.auto_sms_enabled;
+      notif = !!config.auto_notif_enabled;
+    });
+    if (ok) alerts.configure(sms, notif, false);
+    return ok;
   }
   function init() {
     void run(async () => {
@@ -196,12 +223,17 @@ export function useTreasury() {
       if (ref.current)
         void run(() => transaction(async () => {})).catch(() => {});
     });
+    const drain = () => {
+      if (AppState.currentState === "active") void syncAlerts().catch(() => {});
+    };
+    const listener = alerts?.addListener("onPending", drain);
     const tick = setInterval(poll, 4000);
     const sub = AppState.addEventListener("change", (v) => {
       // Resume only refreshes data, including pending UPI confirmations.
       // Only init and Lock now can lock an open session.
       if (v === "active") {
         poll();
+        drain();
         refreshPayment();
       }
     });
@@ -219,6 +251,7 @@ export function useTreasury() {
         document.removeEventListener("visibilitychange", refreshPayment);
       off();
       clearInterval(tick);
+      listener?.remove();
       sub.remove();
     };
   }, []);
@@ -269,7 +302,7 @@ export function useTreasury() {
     setBusy(true);
     try {
       await run(async () => {
-        alerts?.configure("", "");
+        alerts?.configure(false, false, true);
         for (const sample of [true, false]) {
           const d =
             stores.current.get(sample) ??
@@ -307,10 +340,6 @@ export function useTreasury() {
   }
   async function save(c: Config, a: number, b: number) {
     if (await dispatch((d) => db.saveConfig(d, c, a, b))) {
-      alerts?.configure(
-        demo ? "" : c.alerts_package,
-        demo ? "" : c.account_suffix,
-      );
       void scheduleDrip(c).catch(() =>
         setError("Rules saved. Reminder unavailable."),
       );
@@ -401,6 +430,7 @@ export function useTreasury() {
       if (await dispatch((d) => db.finishPayment(d, pending.id, paid, utr))) {
         if (Platform.OS === "web") clearWebCopy(demo);
         setCopyBanner("");
+        if (alerts) void syncAlerts().catch(() => {});
         choose(undefined);
         setNotice(
           paid
@@ -485,6 +515,21 @@ export function useTreasury() {
     ingest,
     save,
     exportData,
+    syncAlerts,
+    setTracking,
+    importRows: async (items: Candidate[], adjust: boolean) => {
+      let count = 0;
+      const ok = await dispatch(async (d) => {
+        count = (await postBatch(d, items, adjust, net.current)).count;
+      });
+      if (ok)
+        setNotice(
+          count +
+            " transactions imported" +
+            (adjust ? " · Balances updated" : " · History only"),
+        );
+      return ok;
+    },
     resetAll,
     resolve,
     pay,

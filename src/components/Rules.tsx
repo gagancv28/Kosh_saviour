@@ -1,12 +1,6 @@
 import React, { useEffect, useState } from "react";
-import {
-  View,
-  NativeModules,
-  Linking,
-  Alert,
-  Platform,
-  Pressable,
-} from "react-native";
+import { View, Platform, Pressable } from "react-native";
+import { Tracking } from "./Tracking";
 import { Treasury } from "../useTreasury";
 import { DataManagement } from "./DataManagement";
 import {
@@ -55,6 +49,9 @@ export function Rules({ m }: { m: Treasury }) {
   const field = (label: string, k: keyof Config) => (
     <Field
       label={label}
+      {...(k.endsWith("last4")
+        ? { keyboardType: "number-pad" as const, maxLength: 4 }
+        : {})}
       value={String(c[k])}
       onChangeText={(x) => set({ ...c, [k]: x })}
     />
@@ -204,10 +201,15 @@ export function Rules({ m }: { m: Treasury }) {
         )}
         {field("Bank A · spending account", "bankA_label")}
         {field("Bank A UPI ID", "bankA_upi_id")}
+        {field("Bank A · Last 4 digits of account · Optional", "bankA_last4")}
         {!single && (
           <>
             {field("Bank B · savings account", "bankB_label")}
             {field("Bank B UPI ID", "bankB_upi_id")}
+            {field(
+              "Bank B · Last 4 digits of account · Optional",
+              "bankB_last4",
+            )}
           </>
         )}
         <Field
@@ -231,26 +233,6 @@ export function Rules({ m }: { m: Treasury }) {
             / savings pocket in your bank app, or switch to Two Accounts
             anytime.
           </Hint>
-        </View>
-      )}
-      {!m.demo && NativeModules.BankAlerts && (
-        <View style={s.card}>
-          <Label>Optional Android credit alerts</Label>
-          <Hint>
-            Notification access can read all notifications. Kosh filters locally
-            to one app and account. Use only a trusted bank app. Save settings,
-            then grant access. Clear the package to stop.
-          </Hint>
-          {field("Bank app package (e.g. com.example.bank)", "alerts_package")}
-          {field("Bank A last four digits", "account_suffix")}
-          <Button
-            title="Notification access settings"
-            onPress={() =>
-              Linking.sendIntent(
-                "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS",
-              ).catch(() => Alert.alert("Open notification access in Settings"))
-            }
-          />
         </View>
       )}
 
@@ -286,6 +268,7 @@ export function Rules({ m }: { m: Treasury }) {
           Rules saved on this device.
         </T>
       )}
+      <Tracking m={m} />
       <DataManagement m={m} />
     </>
   );

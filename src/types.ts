@@ -15,6 +15,8 @@ export type Tx = {
   is_recurring: number;
   account: "A" | "B";
   source: string;
+  affects_balance?: number;
+  fingerprint?: string | null;
   upi_app?: string | null;
   utr?: string | null;
   spend_category?: string | null;
@@ -33,6 +35,12 @@ export type Config = {
   next_drip: number;
   alerts_package: string;
   account_suffix: string;
+  bankA_last4: string;
+  bankB_last4: string;
+  auto_sms_enabled: number;
+  auto_notif_enabled: number;
+  last_auto_event_at: string | null;
+  last_auto_label: string | null;
 };
 export type Weights = {
   base_save_ratio: number;
@@ -76,10 +84,13 @@ export function nextRelease(mode: Config["drip_mode"], now = Date.now()) {
 export function balances(rows: Tx[]) {
   const b = { A: 0, B: 0 };
   for (const t of rows)
-    b[t.account] += Math.round(t.amount * 100) * (t.type === "CREDIT" ? 1 : -1);
+    if (t.affects_balance !== 0)
+      b[t.account] +=
+        Math.round(t.amount * 100) * (t.type === "CREDIT" ? 1 : -1);
   return { A: b.A / 100, B: b.B / 100 };
 }
-export type Entry = Pick<Tx, "type" | "amount" | "merchant" | "category">;
+export type Entry = Pick<Tx, "type" | "amount" | "merchant" | "category"> &
+  Partial<Pick<Tx, "account" | "utr">>;
 export const vaultFraction = ({ A, B }: { A: number; B: number }) =>
   A + B > 0 ? Math.max(0, Math.min(1, B / (A + B))) : 0;
 export const optionalAmount = (input: string) =>
